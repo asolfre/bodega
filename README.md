@@ -63,7 +63,7 @@ The SwiftPM build folder lives in `$TMPDIR/bodega-build`, outside the project. T
 | New versions (at launch and on Refresh) | `brew update`, then the commands above |
 | Search and install (**Discover** in the sidebar, ⌘N: every Homebrew package, narrowed as you type in the toolbar field; each row shows version, license, warnings (disabled, deprecated, "no bottle for this Mac", needs Rosetta) and links to the homepage and the GitHub/GitLab/Codeberg project) | the package list `brew update` keeps in Homebrew's cache, `brew install` |
 | Update one package / Update all | `brew upgrade [name]`, after `brew upgrade --dry-run` |
-| Uninstall, pin, unpin | `brew uninstall`, `brew pin`, `brew unpin` |
+| Uninstall (first says what brew would also autoremove, or why it refuses), pin, unpin | `brew uninstall`, after `brew uninstall --dry-run`; `brew pin`, `brew unpin` |
 | Clean up | `brew cleanup`, after `brew cleanup -n` |
 | Autoremove unused dependencies (the "not needed" tag) | `brew autoremove`, after `brew autoremove -n` |
 | Sortable columns (Name, Type, Installed, Latest) | client-side sort in list and tree views |

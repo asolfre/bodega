@@ -84,6 +84,15 @@ struct CleanupPreview {
     let summary: String?
 }
 
+/// What `brew uninstall --dry-run` says an uninstall would do.
+struct UninstallPreview {
+    let package: Package
+    /// Formulae nothing else needs once it is gone: brew removes them too (unless HOMEBREW_NO_AUTOREMOVE is set).
+    var autoremove: [String] = []
+    /// Why brew refuses, e.g. "It is required by graphviz and librsvg, which are currently installed."
+    var refusal: String?
+}
+
 /// What `brew upgrade --dry-run` says a `brew upgrade …` would do.
 struct UpgradePreview {
     var command = ["upgrade"]             // what Confirm runs
@@ -480,6 +489,23 @@ enum Brew {
             if inList { names.append(line) }
         }
         return names
+    }
+
+    /// `brew uninstall --dry-run`: stdout ends with the same list as `brew autoremove -n` (the files it would
+    /// remove come first). A refusal comes on stderr: "Error: Refusing to uninstall <keg>\nbecause it is
+    /// required by …, which are currently installed.\nYou can override this and force removal with: …".
+    static func parseUninstallDryRun(_ package: Package, out: String, err: String) -> UninstallPreview {
+        var p = UninstallPreview(package: package, autoremove: parseAutoremove(out))
+        guard let error = err.range(of: "Error: ") else { return p }
+        let text = err[error.upperBound...].components(separatedBy: "You can override")[0]
+            .split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        if let because = text.range(of: "because ") {
+            let reason = text[because.upperBound...]
+            p.refusal = reason.prefix(1).uppercased() + reason.dropFirst()
+        } else {
+            p.refusal = text
+        }
+        return p
     }
 
     /// The list comes from `brew list --versions` (reads the Cellar/Caskroom), not `brew info --installed`,

@@ -11,6 +11,7 @@ final class BrewModel: ObservableObject {
     @Published var running: Process?
     @Published var cleanupPreview: CleanupPreview?
     @Published var autoremovePreview: [String]?
+    @Published var uninstallPreview: UninstallPreview?
     @Published var upgradePreview: UpgradePreview?
     /// False until the first load ends: the table shows a spinner instead of empty rows.
     @Published var loaded = false
@@ -112,6 +113,20 @@ final class BrewModel: ObservableObject {
         busy = nil
         guard !cancelled else { return }
         autoremovePreview = Brew.parseAutoremove(String(decoding: out, as: UTF8.self))
+    }
+
+    /// Dry run of an uninstall before asking: what brew would also autoremove, or why it would refuse.
+    func previewUninstall(_ p: Package) async {
+        guard busy == nil else { return }
+        let command = p.kind == .cask ? ["uninstall", "--cask", p.name] : ["uninstall", p.name]
+        busy = "Checking what brew \(command.joined(separator: " ")) would do…"
+        cancelled = false
+        let r = try? await Brew.capture(command + ["--dry-run"], onStart: { self.running = $0 })
+        running = nil
+        busy = nil
+        guard !cancelled else { return }
+        uninstallPreview = Brew.parseUninstallDryRun(p, out: String(decoding: r?.out ?? Data(), as: UTF8.self),
+                                                     err: String(decoding: r?.err ?? Data(), as: UTF8.self))
     }
 
     /// Shows what the upgrade would really do before it runs. The dry run lists dependencies too
@@ -261,7 +276,6 @@ struct ContentView: View {
     @State private var selection: Set<TreeRow.ID> = []
     @State private var sortOrder = [KeyPathComparator(\TreeRow.sortName)]
     @State private var showInspector = false
-    @State private var pendingUninstall: Package?
     @AppStorage("installedAsTree") private var asTree = false
     @AppStorage("showLog") private var showLog = false
 
@@ -300,12 +314,18 @@ struct ContentView: View {
             } message: { names in
                 Text(autoremoveMessage(names))
             }
-            .confirmationDialog("Uninstall \(pendingUninstall?.name ?? "")?",
-                                isPresented: Binding<Bool>(get: { pendingUninstall != nil },
-                                                           set: { if !$0 { pendingUninstall = nil } })) {
-                Button("Uninstall", role: .destructive) {
-                    if let p = pendingUninstall { Task { await model.perform("uninstall", p.name, cask: p.kind == .cask) } }
+            .alert(uninstallTitle,
+                   isPresented: Binding<Bool>(get: { model.uninstallPreview != nil },
+                                              set: { if !$0 { model.uninstallPreview = nil } }),
+                   presenting: model.uninstallPreview) { p in
+                if p.refusal == nil {
+                    Button("Uninstall", role: .destructive) {
+                        Task { await model.perform("uninstall", p.package.name, cask: p.package.kind == .cask) }
+                    }
                 }
+                Button(p.refusal == nil ? "Cancel" : "OK", role: .cancel) {}
+            } message: { p in
+                Text(uninstallMessage(p))
             }
     }
 
@@ -385,7 +405,7 @@ struct ContentView: View {
                                 showInspector = false
                                 selection.removeAll()
                             }, onUninstall: {
-                                pendingUninstall = pkg
+                                Task { await model.previewUninstall(pkg) }
                             })
                             .frame(width: 260)
                         }
@@ -455,9 +475,28 @@ struct ContentView: View {
 
     private func autoremoveMessage(_ names: [String]) -> String {
         guard !names.isEmpty else { return "No unneeded dependency formulae found." }
-        let shown = names.prefix(15).joined(separator: ", ")
-        let more = names.count > 15 ? " and \(names.count - 15) more" : ""
-        return "brew autoremove would uninstall \(names.count) \(names.count == 1 ? "formula" : "formulae"):\n\n\(shown)\(more)"
+        return "brew autoremove would uninstall \(formulae(names)):\n\n\(nameList(names))"
+    }
+
+    private var uninstallTitle: String {
+        guard let p = model.uninstallPreview else { return "" }
+        return p.refusal == nil ? "Uninstall \(p.package.name)?" : "Can't uninstall \(p.package.name)"
+    }
+
+    private func uninstallMessage(_ p: UninstallPreview) -> String {
+        if let refusal = p.refusal { return refusal }
+        if p.autoremove.isEmpty { return "Nothing else is removed." }
+        return "brew also removes \(formulae(p.autoremove)) nothing else needs:\n\n\(nameList(p.autoremove))"
+    }
+
+    /// "1 formula", "3 formulae".
+    private func formulae(_ names: [String]) -> String {
+        "\(names.count) \(names.count == 1 ? "formula" : "formulae")"
+    }
+
+    /// The first 15 names, then "and N more".
+    private func nameList(_ names: [String]) -> String {
+        names.prefix(15).joined(separator: ", ") + (names.count > 15 ? " and \(names.count - 15) more" : "")
     }
 
     func row(_ item: SidebarItem) -> some View {
@@ -543,7 +582,7 @@ struct ContentView: View {
     /// The row's secondary actions, shared by the ⋯ menu and the right-click menu.
     @ViewBuilder
     func actions(_ p: Package) -> some View {
-        Button("Uninstall…") { pendingUninstall = p }
+        Button("Uninstall…") { Task { await model.previewUninstall(p) } }
             .disabled(model.busy != nil)
             .accessibilityIdentifier("uninstall-\(p.name)")
         if p.kind == .formula {
