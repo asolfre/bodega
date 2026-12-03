@@ -509,4 +509,71 @@ import Testing
         #expect(Brew.parseCaveats(["formulae": [["caveats": NSNull()]]], kind: .formula).isEmpty)
         #expect(Brew.parseCaveats([:], kind: .cask).isEmpty)
     }
+
+    @Test func selectedPackagesDeduplicatesTreePathsAndSortsTies() {
+        let pkgs = [
+            Package(name: "jq", versions: ["1.8"], kind: .formula),
+            Package(name: "docker", versions: ["27.0"], kind: .formula),
+            Package(name: "docker", versions: ["4.35"], kind: .cask),
+            Package(name: "libssh2", versions: ["1.11"], kind: .formula),
+        ]
+        let rowIDs: Set<String> = [
+            "formula:cargo-c › formula:libssh2",
+            "formula:cargo-c › formula:libgit2 › formula:libssh2",
+            "formula:docker",
+            "cask:docker",
+            "formula:uninstalled",
+        ]
+        let selected = Brew.selectedPackages(rowIDs, in: pkgs)
+        #expect(selected.map(\.id) == ["cask:docker", "formula:docker", "formula:libssh2"])
+    }
+
+    @Test func reachableRowIDsPrunesHiddenAndModeSwitchedRows() {
+        var cargo = Package(name: "cargo-c", versions: ["0.10"], kind: .formula)
+        cargo.deps = ["formula:libgit2"]
+        let libgit2 = Package(name: "libgit2", versions: ["1.9"], kind: .formula)
+        let jq = Package(name: "jq", versions: ["1.8"], kind: .formula)
+        let index = Dictionary(uniqueKeysWithValues: [cargo, libgit2, jq].map { ($0.id, $0) })
+
+        let treeRows = [TreeRow(package: cargo, index: index), TreeRow(package: jq, index: index)]
+        #expect(TreeRow.reachableIDs(treeRows) == ["formula:cargo-c", "formula:cargo-c › formula:libgit2", "formula:jq"])
+
+        // Switching to flat List (or filtering out jq) drops nested tree path IDs and hidden rows.
+        var selection: Set<String> = ["formula:cargo-c › formula:libgit2", "formula:jq"]
+        let filteredFlatRows = [TreeRow(package: cargo), TreeRow(package: libgit2)]
+        selection.formIntersection(TreeRow.reachableIDs(filteredFlatRows))
+        #expect(selection.isEmpty)
+    }
+
+    @Test func commandAndBatchEligibilityHandleMixedAndUntrusted() {
+        let hex = Package(name: "hex", versions: ["1.0"], kind: .formula, latest: "1.1", tap: "homebrew/core")
+        let terraform = Package(name: "terraform", versions: ["1.5.7"], kind: .formula, tap: "homebrew/core")
+        let pinned = Package(name: "ripgrep", versions: ["14.0"], kind: .formula, latest: "14.1", pinned: true, tap: "homebrew/core")
+        let untrustedUnpinned = Package(name: "acli", versions: ["1.0"], kind: .formula, untrusted: true, tap: "atlassian/tap")
+        let untrustedPinned = Package(name: "pup", versions: ["1.0"], kind: .formula, pinned: true, untrusted: true, tap: "datadog-labs/pack")
+        let docker = Package(name: "docker", versions: ["4.35"], kind: .cask, latest: "4.36", tap: "homebrew/cask")
+        let openlens = Package(name: "openlens", versions: ["6.5.2"], kind: .cask)
+        let digup = Package(name: "digup", versions: ["0.6.1"], kind: .cask, untrusted: true, tap: "arahim3/tap")
+
+        #expect(Brew.command("upgrade", []) == ["upgrade"])
+        #expect(Brew.command("upgrade", [hex, terraform]) == ["upgrade", "--formula", "hex", "terraform"])
+        #expect(Brew.command("uninstall", [docker, openlens]) == ["uninstall", "--cask", "docker", "openlens"])
+        #expect(Brew.command("uninstall", [docker, hex, openlens, terraform, digup], coreFormulae: ["hex"])
+                == ["uninstall", "homebrew/cask/docker", "homebrew/core/hex", "openlens", "terraform", "digup"])
+
+        let batch = [hex, terraform, pinned, untrustedUnpinned, untrustedPinned, docker]
+        #expect(Brew.upgradablePackages(batch).map(\.id) == ["formula:hex", "cask:docker"])
+        #expect(Brew.pinnableFormulae(batch).map(\.name) == ["hex", "terraform"])
+        #expect(Brew.unpinnableFormulae(batch).map(\.name) == ["ripgrep"])
+    }
+
+    @Test func upgradePreviewHeadlineHandlesSingleBatchAndInstall() {
+        #expect(UpgradePreview(command: ["upgrade"]).headline == "Nothing to update")
+        #expect(UpgradePreview(command: ["install", "tree"]).headline == "Nothing to install")
+        #expect(UpgradePreview(command: ["upgrade", "--formula", "jq"], upgrades: ["jq 1.7 -> 1.8"]).headline == "Update jq?")
+        #expect(UpgradePreview(command: ["install", "--cask", "iterm2"], upgrades: ["iterm2"]).headline == "Install iterm2?")
+        #expect(UpgradePreview(command: ["upgrade"], upgrades: ["jq 1.7 -> 1.8"]).headline == "Update 1 package?")
+        #expect(UpgradePreview(command: ["upgrade", "--formula", "jq", "ripgrep"],
+                               upgrades: ["jq 1.7 -> 1.8", "ripgrep 14.0 -> 14.1"]).headline == "Update 2 packages?")
+    }
 }

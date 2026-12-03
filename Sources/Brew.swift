@@ -117,6 +117,14 @@ struct UpgradePreview {
         upgrades.count == 1 && dependencyUpgrades.isEmpty && dependentUpgrades.isEmpty && newDependencies.isEmpty
             && deprecated.isEmpty && notes.isEmpty && sourceBuilds == []
     }
+
+    var headline: String {
+        let verb = command.first == "install" ? "Install" : "Update"
+        guard !upgrades.isEmpty else { return "Nothing to \(verb.lowercased())" }
+        let targets = command.dropFirst().filter { !$0.hasPrefix("-") }
+        if targets.count == 1 { return "\(verb) \(targets[0])?" }
+        return "\(verb) \(upgrades.count) \(upgrades.count == 1 ? "package" : "packages")?"
+    }
 }
 
 enum Brew {
@@ -757,6 +765,41 @@ enum Brew {
             guard let name = parts.first else { return nil }
             return Package(name: name, versions: Array(parts.dropFirst()), kind: kind,
                            latest: latest["\(kind.rawValue):\(name)"])
+        }
+    }
+
+    static func packageID(_ rowID: String) -> Package.ID {
+        rowID.components(separatedBy: " › ").last ?? rowID
+    }
+
+    static func selectedPackages(_ rowIDs: Set<String>, in packages: [Package]) -> [Package] {
+        let wanted = Set(rowIDs.map(packageID))
+        return packages.filter { wanted.contains($0.id) }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
+    static func upgradablePackages(_ packages: [Package]) -> [Package] {
+        packages.filter { $0.latest != nil && !$0.pinned }
+    }
+
+    static func pinnableFormulae(_ packages: [Package]) -> [Package] {
+        packages.filter { $0.kind == .formula && !$0.pinned && !$0.untrusted }
+    }
+
+    static func unpinnableFormulae(_ packages: [Package]) -> [Package] {
+        packages.filter { $0.kind == .formula && $0.pinned && !$0.untrusted }
+    }
+
+    // shortcut: mixed third-party cask sharing a core formula's short name stays bare so untrusted taps are never auto-trusted, act on casks alone (--cask) if one collides.
+    static func command(_ verb: String, _ packages: [Package], coreFormulae: Set<String>? = nil) -> [String] {
+        guard !packages.isEmpty else { return [verb] }
+        if packages.allSatisfy({ $0.kind == .formula }) { return [verb, "--formula"] + packages.map(\.name) }
+        if packages.allSatisfy({ $0.kind == .cask }) { return [verb, "--cask"] + packages.map(\.name) }
+        return [verb] + packages.map { p in
+            if p.kind == .cask, p.tap == "homebrew/cask" { return "homebrew/cask/\(p.name)" }
+            if p.kind == .formula, p.tap == "homebrew/core", coreFormulae?.contains(p.name) ?? true {
+                return "homebrew/core/\(p.name)"
+            }
+            return p.name
         }
     }
 }

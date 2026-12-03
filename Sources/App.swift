@@ -270,7 +270,18 @@ struct TreeRow: Identifiable {
         return sortOrder.isEmpty ? rows.sorted { $0.sortName < $1.sortName } : rows.sorted(using: sortOrder)
     }
 
-    static func packageID(_ rowID: ID) -> Package.ID { rowID.components(separatedBy: separator).last ?? rowID }
+    static func packageID(_ rowID: ID) -> Package.ID { Brew.packageID(rowID) }
+
+    static func reachableIDs(_ rows: [TreeRow]) -> Set<ID> {
+        var ids: Set<ID> = []
+        func walk(_ list: [TreeRow]) {
+            for r in list where ids.insert(r.id).inserted {
+                if let kids = r.children { walk(kids) }
+            }
+        }
+        walk(rows)
+        return ids
+    }
 }
 
 struct ContentView: View {
