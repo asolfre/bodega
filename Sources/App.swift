@@ -468,8 +468,7 @@ struct ContentView: View {
     }
 
     var table: some View {
-        let needed = Brew.needed(model.packages)
-        return Table(rows, children: \.children, selection: $selection, sortOrder: $sortOrder) {
+        Table(rows, children: \.children, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.sortName) { (r: TreeRow) in
                 let p = r.package
                 HStack(spacing: 4) {
@@ -477,7 +476,7 @@ struct ContentView: View {
                     if r.inTree, let n = r.children?.count {
                         Text("\(n) deps").font(.caption).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                     }
-                    if !p.onRequest && !needed.contains(p.id) {
+                    if p.notNeeded {
                         TagLabel(tag: Tag(text: "not needed", tone: .warning,
                                           help: "Installed as a dependency; nothing installed needs it now"))
                             .accessibilityIdentifier("not-needed-\(p.name)")
@@ -598,7 +597,6 @@ struct PackageInspector: View {
 
     var body: some View {
         let m = meta
-        let needed = Brew.needed(model.packages)
         let caveats = model.caveatsCache[package.id] ?? ""
         VStack(spacing: 0) {
             ScrollView {
@@ -623,7 +621,7 @@ struct PackageInspector: View {
                             .textSelection(.enabled)
                     }
 
-                    let tags = statusTags(needed: needed, metaTags: m?.tags ?? [])
+                    let tags = statusTags(metaTags: m?.tags ?? [])
                     if !tags.isEmpty {
                         FlowTags { ForEach(tags, id: \.self) { TagLabel(tag: $0) } }
                     }
@@ -726,9 +724,9 @@ struct PackageInspector: View {
         }
     }
 
-    private func statusTags(needed: Set<String>, metaTags: [Tag]) -> [Tag] {
+    private func statusTags(metaTags: [Tag]) -> [Tag] {
         var out = metaTags
-        if !package.onRequest && !needed.contains(package.id) {
+        if package.notNeeded {
             out.append(Tag(text: "not needed", tone: .warning,
                            help: "Installed as a dependency; nothing installed needs it now"))
         }

@@ -161,12 +161,10 @@ import Testing
             p.onRequest = onRequest
             return p
         }
-        // cargo-c needs libgit2 and libssh2; libgit2 needs libssh2 too (a diamond); go is a leftover build tool.
+        // cargo-c needs libgit2 and libssh2; libgit2 needs libssh2 too (a diamond); go is a leftover dependency.
         let pkgs = [f("cargo-c", ["libgit2", "libssh2", "gone"]), f("libgit2", ["libssh2"]), f("libssh2", onRequest: false),
                     f("go", onRequest: false), f("jq")]
         #expect(Brew.treeRoots(pkgs).map(\.name) == ["cargo-c", "go", "jq"])
-        let needed = Brew.needed(pkgs)
-        #expect(pkgs.filter { !$0.onRequest && !needed.contains($0.id) }.map(\.name) == ["go"])  // "not needed"
 
         let index = Dictionary(uniqueKeysWithValues: pkgs.map { ($0.id, $0) })
         let top = TreeRow(package: pkgs[0], index: index)
@@ -183,6 +181,26 @@ import Testing
         let loop = [f("a", ["b"]), f("b", ["a"])]
         let li = Dictionary(uniqueKeysWithValues: loop.map { ($0.id, $0) })
         #expect(TreeRow(package: loop[0], index: li).children?.first?.children == nil)
+    }
+
+    @Test func notNeededTag() {
+        func f(_ name: String, _ deps: [String] = [], onRequest: Bool = false, kind: Package.Kind = .formula) -> Package {
+            var p = Package(name: name, versions: ["1"], kind: kind)
+            p.deps = deps.map { "formula:\($0)" }
+            p.onRequest = onRequest
+            return p
+        }
+        // No receipt asks for help2man or json-c directly, yet brew keeps both, so `brew autoremove -n` leaves them out:
+        // help2man builds fribidi, which was built from source; receipts list json-c, though never as direct.
+        // libfoo is listed, but libbar still needs it. old-app is a cask nothing needs (never listed by brew).
+        var pkgs = [f("fribidi", onRequest: true), f("help2man"), f("json-c"), f("libbar", ["libfoo"]), f("libfoo"),
+                    f("jq", onRequest: true), f("old-app", kind: .cask)]
+        let out = "==> Would autoremove 2 unneeded formulae:\nlibfoo\nsome/tap/libbar\n"
+        Brew.markNotNeeded(&pkgs, autoremove: Brew.parseAutoremove(out))
+        #expect(pkgs.filter(\.notNeeded).map(\.name) == ["libbar", "old-app"])
+        // brew gave no answer: no formula is called unneeded.
+        Brew.markNotNeeded(&pkgs, autoremove: [])
+        #expect(pkgs.filter(\.notNeeded).map(\.name) == ["old-app"])
     }
 
     @Test func untrustedTapRule() {

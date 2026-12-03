@@ -16,6 +16,8 @@ struct Package: Identifiable, Hashable {
     var deps: [String] = []
     /// False when brew installed it only as a dependency.
     var onRequest = true
+    /// A dependency nothing installed needs, that brew would let go (see `Brew.markNotNeeded`).
+    var notNeeded = false
     var tap: String?
     /// Earliest known install date (Cellar/Caskroom folder creation, or active receipt time).
     var installedAt: Date?
@@ -489,6 +491,7 @@ enum Brew {
         async let pinnedR = run(["list", "--pinned"])
         async let trustJ = json(["trust", "--json=v1"])
         async let prefixR = stdout(["--prefix"])
+        async let autoremoveR = stdout(["autoremove", "-n"])
         let (f, c, outdated) = try await (formulae, casks, outJ)
         guard f.status == 0, c.status == 0 else { throw BrewError(message: f.output + c.output) }
         let pinned = Set(parseNames(await pinnedR.output))
@@ -519,7 +522,23 @@ enum Brew {
             let r = receipt(dir.appendingPathComponent(".metadata/INSTALL_RECEIPT.json"))
             applyReceipt(r, dir: dir, to: &pkgs[i])
         }
+        let autoremove = (try? await autoremoveR).map { parseAutoremove(String(decoding: $0.1, as: UTF8.self)) } ?? []
+        markNotNeeded(&pkgs, autoremove: autoremove)
         return pkgs.sorted { $0.name < $1.name }
+    }
+
+    /// "not needed": installed as a dependency, and no installed package's receipt asks for it directly.
+    /// A formula must also be in `brew autoremove -n` (`autoremove`), since brew keeps more and refuses to
+    /// uninstall it: build dependencies of formulae built from source, and every dependency a receipt lists.
+    /// The receipt rule still applies: brew lists formulae only other removable ones need, and cannot see
+    /// formulae from untrusted taps. Casks keep the receipt rule alone: brew autoremove never lists them.
+    static func markNotNeeded(_ pkgs: inout [Package], autoremove: [String]) {
+        let needs = needed(pkgs)
+        let removable = Set(autoremove.map { $0.split(separator: "/").last.map(String.init) ?? $0 })
+        for i in pkgs.indices {
+            let p = pkgs[i]
+            pkgs[i].notNeeded = !p.onRequest && !needs.contains(p.id) && (p.kind == .cask || removable.contains(p.name))
+        }
     }
 
     private static func applyReceipt(_ r: Receipt?, dir: URL, to pkg: inout Package) {
