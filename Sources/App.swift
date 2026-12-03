@@ -19,6 +19,8 @@ final class BrewModel: ObservableObject {
     @Published var catalog: [SearchResult]?
     /// Session cache for `brew info` caveats keyed by Package.id (empty string = checked, none).
     @Published var caveatsCache: [Package.ID: String] = [:]
+    /// Why brew keeps a dependency nothing asks for directly: its `brew uninstall --dry-run` refusal ("" = none).
+    @Published var keptByCache: [Package.ID: String] = [:]
     private var cancelled = false
     /// ⌘N with no window open: the window it opens starts on Discover.
     var openOnDiscover = false
@@ -32,6 +34,11 @@ final class BrewModel: ObservableObject {
         if let text = await Brew.caveats(p) { caveatsCache[p.id] = text }
     }
 
+    func loadKeptBy(_ p: Package) async {
+        guard keptByCache[p.id] == nil, !p.untrusted else { return }
+        if let preview = await Brew.uninstallDryRun(p) { keptByCache[p.id] = preview.refusal ?? "" }
+    }
+
     /// When set, every refresh writes the listed packages here so the UI state can be diffed against `brew list`.
     let dumpPath = ProcessInfo.processInfo.environment["BODEGA_DUMP"]
 
@@ -41,6 +48,7 @@ final class BrewModel: ObservableObject {
         defer { busy = nil; loaded = true }
         do {
             packages = try await Brew.installed()
+            keptByCache.removeAll()  // any action can change why brew keeps a package
             loadError = nil
             if let dumpPath {
                 let lines = packages.map {
@@ -118,15 +126,13 @@ final class BrewModel: ObservableObject {
     /// Dry run of an uninstall before asking: what brew would also autoremove, or why it would refuse.
     func previewUninstall(_ p: Package) async {
         guard busy == nil else { return }
-        let command = p.kind == .cask ? ["uninstall", "--cask", p.name] : ["uninstall", p.name]
-        busy = "Checking what brew \(command.joined(separator: " ")) would do…"
+        busy = "Checking what brew uninstall \(p.kind == .cask ? "--cask " : "")\(p.name) would do…"
         cancelled = false
-        let r = try? await Brew.capture(command + ["--dry-run"], onStart: { self.running = $0 })
+        let preview = await Brew.uninstallDryRun(p, onStart: { self.running = $0 })
         running = nil
         busy = nil
         guard !cancelled else { return }
-        uninstallPreview = Brew.parseUninstallDryRun(p, out: String(decoding: r?.out ?? Data(), as: UTF8.self),
-                                                     err: String(decoding: r?.err ?? Data(), as: UTF8.self))
+        uninstallPreview = preview ?? UninstallPreview(package: p)
     }
 
     /// Shows what the upgrade would really do before it runs. The dry run lists dependencies too
@@ -628,6 +634,9 @@ struct PackageInspector: View {
         model.packages.filter { $0.deps.contains(package.id) }.map(\.name).sorted()
     }
 
+    /// Installed as a dependency, nothing asks for it directly, yet brew keeps it (a build tool, or an indirect one).
+    private var keptByBrew: Bool { !package.onRequest && !package.notNeeded && usedBy.isEmpty }
+
     private var showUpdatedDate: Bool {
         guard let updated = package.updatedAt else { return false }
         guard let installed = package.installedAt else { return true }
@@ -700,6 +709,7 @@ struct PackageInspector: View {
                             row("Install", bottle ? "Bottle" : "Built from source")
                         }
                         row("Reason", package.onRequest ? "Installed on request" : "Dependency")
+                        if keptByBrew { row("Kept by brew", model.keptByCache[package.id] ?? "") }
                         if !installedDeps.isEmpty { row("Needs", installedDeps.joined(separator: ", ")) }
                         if !usedBy.isEmpty { row("Used by", usedBy.joined(separator: ", ")) }
                     }
@@ -760,6 +770,12 @@ struct PackageInspector: View {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             await model.loadCaveats(package)
+        }
+        .task(id: package.id) {
+            guard keptByBrew, model.keptByCache[package.id] == nil, !package.untrusted else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await model.loadKeptBy(package)
         }
     }
 

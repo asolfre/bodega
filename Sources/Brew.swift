@@ -508,6 +508,13 @@ enum Brew {
         return p
     }
 
+    /// `brew uninstall --dry-run` for one package; nil when brew could not be started.
+    static func uninstallDryRun(_ p: Package, onStart: @MainActor (Process) -> Void = { _ in }) async -> UninstallPreview? {
+        let command = p.kind == .cask ? ["uninstall", "--cask", p.name] : ["uninstall", p.name]
+        guard let r = try? await capture(command + ["--dry-run"], onStart: onStart) else { return nil }
+        return parseUninstallDryRun(p, out: String(decoding: r.out, as: UTF8.self), err: String(decoding: r.err, as: UTF8.self))
+    }
+
     /// The list comes from `brew list --versions` (reads the Cellar/Caskroom), not `brew info --installed`,
     /// which silently drops formulae from untrusted taps.
     static func installed() async throws -> [Package] {

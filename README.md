@@ -67,7 +67,7 @@ The SwiftPM build folder lives in `$TMPDIR/bodega-build`, outside the project. T
 | Clean up | `brew cleanup`, after `brew cleanup -n` |
 | Autoremove unused dependencies (the "not needed" tag) | `brew autoremove`, after `brew autoremove -n` |
 | Sortable columns (Name, Type, Installed, Latest) | client-side sort in list and tree views |
-| Package details (click any installed row: description, links, tags, installed/updated dates, tap, dependencies, dependents, caveats, actions) | Homebrew's cached package list, `INSTALL_RECEIPT.json`, local tap `.rb` files, and `brew info --json=v2` on demand for caveats |
+| Package details (click any installed row: description, links, tags, installed/updated dates, tap, dependencies, dependents, why brew keeps a dependency nothing asks for, caveats, actions) | Homebrew's cached package list, `INSTALL_RECEIPT.json`, local tap `.rb` files, and on demand `brew info --json=v2` for caveats and `brew uninstall --dry-run` for why brew keeps it |
 | Collapsible, multi-line selectable log (`Show Log / Hide Log` in the status bar; starts closed on first launch and opens automatically if an action fails) | live `brew` stdout/stderr |
 | Cancel a running action or dry-run check | SIGINT to brew, same as Ctrl-C |
 
