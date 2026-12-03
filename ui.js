@@ -1,5 +1,5 @@
 // Drives Bodega through Accessibility for end-to-end checks. Needs Accessibility for the calling app.
-// osascript -l JavaScript ui.js click <id> | select <id> | type <id> <text> [submit] | read <id> | exists <id> | wait <id> [sec]
+// osascript -l JavaScript ui.js click <id> | select <id> [<id2> …] | type <id> <text> [submit] | read <id> | exists <id> | wait <id> [sec]
 //                             | dialog <button title>   (presses a button in the confirmation dialog)
 //                             | close-window            (Cmd-W; the close button is not found while the app is busy)
 // One copy at a time: System Events resolves every control by the name "Bodega", so it would drive the first copy.
@@ -61,11 +61,45 @@ function run(argv) {
     if (argv[3] === "submit") se.keyCode(36);
     return "typed into " + id + ": " + f.value();
   }
-  if (cmd === "select") {  // sidebar rows: AXPress does not select a list row
-    var row = need(id);
-    while (row.role() !== "AXRow") row = row.attributes.byName("AXParent").value();
-    row.selected = true;
-    return "selected " + id;
+  if (cmd === "select") {  // sidebar or table rows: resolves all targets in one tree walk
+    var targets = argv.slice(1);
+    if (!targets.length) throw new Error("select requires at least one id");
+    var found = {}, remaining = 0;
+    targets.forEach(function (t) { if (!(t in found)) { found[t] = null; remaining++; } });
+    var roots = [];
+    proc.windows().forEach(function (w) { roots.push(w); });
+    function collectRows(el) {
+      var cur = ident(el);
+      if (cur && (cur in found) && !found[cur]) {
+        found[cur] = el;
+        remaining--;
+        if (remaining === 0) return true;
+      }
+      var kids; try { kids = el.uiElements(); } catch (e) { return false; }
+      var later = [];
+      for (var i = 0; i < kids.length; i++) {
+        var r = ""; try { r = kids[i].role(); } catch (e) {}
+        if (r === "AXColumn" || r === "AXScrollBar") continue;
+        if (r === "AXTable" || r === "AXOutline" || r === "AXScrollArea") { later.push(kids[i]); continue; }
+        if (collectRows(kids[i])) return true;
+      }
+      for (var j = 0; j < later.length; j++) { if (collectRows(later[j])) return true; }
+      return false;
+    }
+    for (var rIdx = 0; rIdx < roots.length && remaining > 0; rIdx++) collectRows(roots[rIdx]);
+    var rows = targets.map(function (t) {
+      var row = found[t];
+      if (!row) throw new Error("not found: " + t);
+      while (row.role() !== "AXRow") row = row.attributes.byName("AXParent").value();
+      return row;
+    });
+    try {
+      var owner = rows[0].attributes.byName("AXParent").value();
+      owner.attributes.byName("AXSelectedRows").value = rows;
+    } catch (e) {
+      rows.forEach(function (r) { r.selected = true; });
+    }
+    return "selected " + targets.join(", ");
   }
   if (cmd === "read") { var el = need(id); try { return String(el.value()); } catch (e) { return String(el.name()); } }
   if (cmd === "exists") { return find(id) ? "yes" : "no"; }
