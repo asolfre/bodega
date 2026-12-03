@@ -149,7 +149,7 @@ tags: `v0.1.0` (list, update, uninstall, install), `v0.2.0` (search, pin, cleanu
 live log), `v0.2.1` (source builds found for every dependency, `brew --prefix`, log rotation, this README),
 `v0.2.2` (dependents, deprecated packages and brew's warnings in the update sheet; wording for any macOS),
 `v0.2.3` (first public release: license, CI, release downloads), `v0.2.4` (new icon: five casks),
-`v0.2.5` (brew update at launch and on Refresh), `v0.3.0` (sidebar, Discover with every Homebrew package, install checks, installed packages as a dependency tree), `v0.3.1` (bottles built for an older macOS count, as they do for brew: fewer false source-build warnings), `v0.3.2` (status & initial-load spinners, collapsible selectable log closed by default, downgrade tag, faster tooltips, cancellable previews, installed-package info panel with caveats and actions, `brew autoremove`, sortable table columns, reopen window on Dock click).
+`v0.2.5` (brew update at launch and on Refresh), `v0.3.0` (sidebar, Discover with every Homebrew package, install checks, installed packages as a dependency tree), `v0.3.1` (bottles built for an older macOS count, as they do for brew: fewer false source-build warnings), `v0.3.2` (status & initial-load spinners, collapsible selectable log closed by default, downgrade tag, faster tooltips, cancellable previews, installed-package info panel with caveats and actions, `brew autoremove`, sortable table columns, reopen window on Dock click), `v0.3.3` ("not needed" only where brew agrees: build dependencies of formulae built from source no longer get it; Uninstall first says what brew also removes, or why it refuses).
 
 ## Releasing
 
