@@ -213,6 +213,37 @@ import Testing
         #expect(!Brew.isUntrusted(tap: nil, name: "local", trust: [:]))                            // no receipt tap
     }
 
+    @Test func casksFromCaskroomAndUntrustedCaskRule() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("bodega-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let caskroom = base.appendingPathComponent("Caskroom")
+        try fm.createDirectory(at: base.appendingPathComponent("Outside/sneaky/1.0"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("digup/.metadata/0.6.1"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("digup/.metadata/0.5.0"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("digup/.metadata/.previous"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: caskroom.appendingPathComponent("digup/.metadata/INSTALL_RECEIPT.json"))
+        try fm.createDirectory(at: caskroom.appendingPathComponent("openlens/.metadata"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("openlens/6.5.2-366"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: caskroom.appendingPathComponent("old-digup"),
+                                  withDestinationURL: caskroom.appendingPathComponent("digup"))
+        try fm.createSymbolicLink(at: caskroom.appendingPathComponent("escaped"),
+                                  withDestinationURL: base.appendingPathComponent("Outside/sneaky"))
+        try fm.createDirectory(at: caskroom.appendingPathComponent("-badflag/1.0"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("empty-cask"), withIntermediateDirectories: true)
+
+        let casks = Brew.casksFromCaskroom(caskroom, latest: ["cask:digup": "0.7.0"])
+        #expect(casks.map(\.name) == ["digup", "openlens"])
+        #expect(casks[0].versions == ["0.5.0", "0.6.1"])
+        #expect(casks[0].latest == "0.7.0")
+        #expect(casks[1].versions == ["6.5.2-366"])
+
+        let trust: [String: Any] = ["taps": ["mongodb/brew"], "formulae": ["arahim3/tap/digup"], "casks": ["trusted/tap/app"]]
+        #expect(Brew.isUntrusted(tap: "arahim3/tap", name: "digup", kind: .cask, trust: trust))
+        #expect(!Brew.isUntrusted(tap: "trusted/tap", name: "app", kind: .cask, trust: trust))
+        #expect(!Brew.isUntrusted(tap: "homebrew/cask", name: "ghostty", kind: .cask, trust: [:]))
+    }
+
     @Test func cleanupDryRun() {
         let out = """
         Would remove: /opt/homebrew/Cellar/cmake/4.4.3 (4,159 files, 68.7MB)

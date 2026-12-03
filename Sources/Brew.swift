@@ -538,7 +538,7 @@ enum Brew {
         async let prefixR = stdout(["--prefix"])
         async let autoremoveR = stdout(["autoremove", "-n"])
         let (f, c, outdated) = try await (formulae, casks, outJ)
-        guard f.status == 0, c.status == 0 else { throw BrewError(message: f.output + c.output) }
+        guard f.status == 0 else { throw BrewError(message: f.output) }
         let pinned = Set(parseNames(await pinnedR.output))
         let trust = (try? await trustJ) ?? [:]
         let prefixPath = (try? await prefixR).map { String(decoding: $0.1, as: UTF8.self) }?
@@ -550,7 +550,10 @@ enum Brew {
 
         let latest = parseOutdated(outdated)
         let optDir = prefix.appendingPathComponent("opt").path
-        var pkgs = parseList(f.output, .formula, latest: latest) + parseList(c.output, .cask, latest: latest)
+        let caskPkgs = c.status == 0
+            ? parseList(c.output, .cask, latest: latest)
+            : casksFromCaskroom(prefix.appendingPathComponent("Caskroom"), latest: latest)
+        var pkgs = parseList(f.output, .formula, latest: latest) + caskPkgs
         for i in pkgs.indices where pkgs[i].kind == .formula {
             let name = pkgs[i].name
             let link = try? FileManager.default.destinationOfSymbolicLink(atPath: "\(optDir)/\(name)")
@@ -565,6 +568,7 @@ enum Brew {
         for i in pkgs.indices where pkgs[i].kind == .cask {
             let dir = prefix.appendingPathComponent("Caskroom/\(pkgs[i].name)")
             let r = receipt(dir.appendingPathComponent(".metadata/INSTALL_RECEIPT.json"))
+            pkgs[i].untrusted = isUntrusted(tap: r?.tap, name: pkgs[i].name, kind: .cask, trust: trust)
             applyReceipt(r, dir: dir, to: &pkgs[i])
         }
         let autoremove = (try? await autoremoveR).map { parseAutoremove(String(decoding: $0.1, as: UTF8.self)) } ?? []
@@ -584,6 +588,41 @@ enum Brew {
             let p = pkgs[i]
             pkgs[i].notNeeded = !p.onRequest && !needs.contains(p.id) && (p.kind == .cask || removable.contains(p.name))
         }
+    }
+
+    /// Fallback when `brew list --cask --versions` exits non-zero on an untrusted cask: reads `<prefix>/Caskroom`
+    /// directly, keeping symlinks inside `Caskroom` and deduplicating renamed cask symlinks (`old -> new`).
+    static func casksFromCaskroom(_ caskroom: URL, latest: [String: String]) -> [Package] {
+        let fm = FileManager.default
+        let root = caskroom.resolvingSymlinksInPath().standardizedFileURL
+        let entries = (try? fm.contentsOfDirectory(at: caskroom, includingPropertiesForKeys: nil)) ?? []
+        func subdirs(_ dir: URL) -> [String] {
+            ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])) ?? [])
+                .filter {
+                    let n = $0.lastPathComponent
+                    let v = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    return !n.hasPrefix(".") && !n.hasPrefix("-") && v?.isDirectory == true && v?.isSymbolicLink != true
+                }
+                .map(\.lastPathComponent)
+                .sorted()
+        }
+        var seen: Set<String> = []
+        var out: [Package] = []
+        for entry in entries {
+            let raw = entry.lastPathComponent
+            guard !raw.hasPrefix("."), !raw.hasPrefix("-") else { continue }
+            let real = entry.resolvingSymlinksInPath().standardizedFileURL
+            let token = real.lastPathComponent
+            var isDir: ObjCBool = false
+            guard real.deletingLastPathComponent() == root, !token.hasPrefix("."), !token.hasPrefix("-"),
+                  fm.fileExists(atPath: real.path, isDirectory: &isDir), isDir.boolValue,
+                  seen.insert(token).inserted else { continue }
+            let meta = subdirs(real.appendingPathComponent(".metadata"))
+            let versions = meta.isEmpty ? subdirs(real) : meta
+            guard !versions.isEmpty else { continue }
+            out.append(Package(name: token, versions: versions, kind: .cask, latest: latest["cask:\(token)"]))
+        }
+        return out.sorted { $0.name < $1.name }
     }
 
     private static func applyReceipt(_ r: Receipt?, dir: URL, to pkg: inout Package) {
@@ -689,11 +728,12 @@ enum Brew {
         return pkgs.filter { !n.contains($0.id) }
     }
 
-    /// Official taps are always trusted; others only when the tap or the formula is in `brew trust --json=v1`.
-    static func isUntrusted(tap: String?, name: String, trust: [String: Any]) -> Bool {
+    /// Official taps are always trusted; others only when the tap or the package is in `brew trust --json=v1`.
+    static func isUntrusted(tap: String?, name: String, kind: Package.Kind = .formula, trust: [String: Any]) -> Bool {
         guard let tap, !tap.hasPrefix("homebrew/") else { return false }
-        let taps = trust["taps"] as? [String] ?? [], formulae = trust["formulae"] as? [String] ?? []
-        return !taps.contains(tap) && !formulae.contains("\(tap)/\(name)")
+        let taps = trust["taps"] as? [String] ?? []
+        let items = trust[kind == .cask ? "casks" : "formulae"] as? [String] ?? []
+        return !taps.contains(tap) && !items.contains("\(tap)/\(name)")
     }
 
     /// `brew outdated --json=v2` → "kind:shortname" → newest version.
