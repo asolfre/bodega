@@ -446,17 +446,18 @@ struct ContentView: View {
                 } else if !model.loaded {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
+                    let selected = selectedPackages
                     HStack(spacing: 0) {
                         table
-                        if showInspector, !selectedPackages.isEmpty {
+                        if showInspector, !selected.isEmpty {
                             Divider()
                             Group {
-                                if selectedPackages.count == 1 {
-                                    PackageInspector(package: selectedPackages[0], close: closeInspector,
-                                                     onUninstall: { Task { await model.previewUninstall(selectedPackages[0]) } })
+                                if selected.count == 1 {
+                                    PackageInspector(package: selected[0], close: closeInspector,
+                                                     onUninstall: { Task { await model.previewUninstall(selected[0]) } })
                                 } else {
-                                    MultiPackageInspector(packages: selectedPackages, close: closeInspector,
-                                                          onUninstall: { pendingUninstall = selectedPackages })
+                                    MultiPackageInspector(packages: selected, close: closeInspector,
+                                                          onUninstall: { pendingUninstall = selected })
                                 }
                             }
                             .frame(width: 260)
@@ -657,7 +658,7 @@ struct ContentView: View {
         let pinnable = Brew.pinnableFormulae(pkgs)
         let unpinnable = Brew.unpinnableFormulae(pkgs)
         if !upgradable.isEmpty {
-            Button(upgradable.count == 1 ? "Update \(upgradable[0].name)" : "Update \(upgradable.count) Outdated…") {
+            Button(Brew.batchUpdateTitle(upgradable)) {
                 Task { await model.previewUpgrade(upgradable) }
             }
             .disabled(model.busy != nil)
@@ -684,6 +685,16 @@ struct ContentView: View {
         let f = model.packages.filter { $0.kind == .formula }.count
         return "\(f) formulae, \(model.packages.count - f) casks, \(outdated) outdated"
     }
+}
+
+private func inspectorCloseButton(_ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            .padding(4).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help("Close info")
+    .accessibilityIdentifier("inspector-close")
 }
 
 /// Details for the selected installed package: description, links, tags, dates, tap, dependencies,
@@ -730,13 +741,7 @@ struct PackageInspector: View {
                             Text(package.kind.rawValue).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button(action: close) {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                .padding(4).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Close info")
-                        .accessibilityIdentifier("inspector-close")
+                        inspectorCloseButton(close)
                     }
 
                     if let desc = m?.desc, !desc.isEmpty {
@@ -907,13 +912,7 @@ struct MultiPackageInspector: View {
                             Text(summary).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button(action: close) {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                .padding(4).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Close info")
-                        .accessibilityIdentifier("inspector-close")
+                        inspectorCloseButton(close)
                     }
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
@@ -941,7 +940,7 @@ struct MultiPackageInspector: View {
             VStack(spacing: 6) {
                 if !upgradable.isEmpty {
                     Button { Task { await model.previewUpgrade(upgradable) } } label: {
-                        Text(upgradable.count == 1 ? "Update \(upgradable[0].name)" : "Update \(upgradable.count) Outdated…")
+                        Text(Brew.batchUpdateTitle(upgradable))
                             .lineLimit(1).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)

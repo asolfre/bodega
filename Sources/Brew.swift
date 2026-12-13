@@ -621,9 +621,8 @@ enum Brew {
             guard !raw.hasPrefix("."), !raw.hasPrefix("-") else { continue }
             let real = entry.resolvingSymlinksInPath().standardizedFileURL
             let token = real.lastPathComponent
-            var isDir: ObjCBool = false
             guard real.deletingLastPathComponent() == root, !token.hasPrefix("."), !token.hasPrefix("-"),
-                  fm.fileExists(atPath: real.path, isDirectory: &isDir), isDir.boolValue,
+                  (try? real.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
                   seen.insert(token).inserted else { continue }
             let meta = subdirs(real.appendingPathComponent(".metadata"))
             let versions = meta.isEmpty ? subdirs(real) : meta
@@ -779,6 +778,10 @@ enum Brew {
 
     static func upgradablePackages(_ packages: [Package]) -> [Package] {
         packages.filter { $0.latest != nil && !$0.pinned }
+    }
+
+    static func batchUpdateTitle(_ upgradable: [Package]) -> String {
+        upgradable.count == 1 ? "Update \(upgradable[0].name)" : "Update \(upgradable.count) Outdated…"
     }
 
     static func pinnableFormulae(_ packages: [Package]) -> [Package] {

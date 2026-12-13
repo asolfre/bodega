@@ -563,6 +563,8 @@ import Testing
 
         let batch = [hex, terraform, pinned, untrustedUnpinned, untrustedPinned, docker]
         #expect(Brew.upgradablePackages(batch).map(\.id) == ["formula:hex", "cask:docker"])
+        #expect(Brew.batchUpdateTitle([hex]) == "Update hex")
+        #expect(Brew.batchUpdateTitle([hex, docker]) == "Update 2 Outdated…")
         #expect(Brew.pinnableFormulae(batch).map(\.name) == ["hex", "terraform"])
         #expect(Brew.unpinnableFormulae(batch).map(\.name) == ["ripgrep"])
     }
