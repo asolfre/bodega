@@ -266,6 +266,15 @@ import Testing
                 == "It is required to build fribidi, which is currently installed.")
         #expect(Brew.parseUninstallDryRun(jq, out: "", err: "Error: jq is pinned. You must unpin it to uninstall.\n").refusal
                 == "jq is pinned. You must unpin it to uninstall.")
+
+        // Long lists keep 5 names; 6 stay whole, since "and 1 more" would save nothing.
+        let go = "Error: Refusing to uninstall /opt/homebrew/Cellar/go/1.26\nbecause it is required to build "
+            + "actionlint, argocd, cloudflared, dive, doctl, gh and git-lfs, which are currently installed.\n"
+        #expect(Brew.parseUninstallDryRun(jq, out: "", err: go).refusal
+                == "It is required to build actionlint, argocd, cloudflared, dive, doctl and 2 more, which are currently installed.")
+        let six = "required by a, b, c, d, e and f, which are currently installed."
+        #expect(Brew.shortenNames(six) == six)
+        #expect(Brew.shortenNames("jq is pinned.") == "jq is pinned.")
     }
 
     @Test func upgradeDryRunSections() {

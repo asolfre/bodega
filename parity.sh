@@ -34,4 +34,11 @@ comm -23 "$T/all-f" "$T/loadable" > "$T/cli-untrusted"
 awk -F'\t' '$7=="1"{print $2}' "$UI" | sort > "$T/ui-untrusted"
 echo "untrusted: cli=[$(tr '\n' ' ' < "$T/cli-untrusted")] ui=[$(tr '\n' ' ' < "$T/ui-untrusted")]"
 diff "$T/cli-untrusted" "$T/ui-untrusted" && echo "UNTRUSTED MATCH" || ok=1
+# "not needed" on a formula only if brew would autoremove it. Bodega may tag fewer: in a chain only the top
+# one, and none from an untrusted tap. So this checks only that every tagged formula is in brew's list.
+brew autoremove -n | grep -v '^==>' | sed 's#.*/##' | sort > "$T/cli-autoremove"
+awk -F'\t' '$1=="formula" && $8=="1"{print $2}' "$UI" | sort > "$T/ui-notneeded"
+echo "not needed: cli=[$(tr '\n' ' ' < "$T/cli-autoremove")] ui=[$(tr '\n' ' ' < "$T/ui-notneeded")]"
+extra=$(comm -23 "$T/ui-notneeded" "$T/cli-autoremove")
+[ -z "$extra" ] && echo "NOT NEEDED MATCH" || { echo "tagged, but brew keeps: $extra"; ok=1; }
 exit $ok

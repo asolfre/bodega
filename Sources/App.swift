@@ -53,7 +53,7 @@ final class BrewModel: ObservableObject {
             if let dumpPath {
                 let lines = packages.map {
                     "\($0.kind.rawValue)\t\($0.name)\t\($0.version)\t\($0.latest ?? "")\t\($0.active ?? "")"
-                        + "\t\($0.pinned ? 1 : 0)\t\($0.untrusted ? 1 : 0)"
+                        + "\t\($0.pinned ? 1 : 0)\t\($0.untrusted ? 1 : 0)\t\($0.notNeeded ? 1 : 0)"
                 }
                 try? (lines.joined(separator: "\n") + "\n").write(toFile: dumpPath, atomically: true, encoding: .utf8)
             }

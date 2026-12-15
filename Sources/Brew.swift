@@ -500,12 +500,24 @@ enum Brew {
         let text = err[error.upperBound...].components(separatedBy: "You can override")[0]
             .split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         if let because = text.range(of: "because ") {
-            let reason = text[because.upperBound...]
+            let reason = shortenNames(String(text[because.upperBound...]))
             p.refusal = reason.prefix(1).uppercased() + reason.dropFirst()
         } else {
             p.refusal = text
         }
         return p
+    }
+
+    /// "required to build a, b, c, d, e, f and g, which are…" → "…a, b, c, d, e and 2 more, which are…"
+    /// (cmake's list named 41 packages). Also "required by …"; any other text stays as it is.
+    static func shortenNames(_ text: String, keep: Int = 5) -> String {
+        guard let start = text.range(of: "required to build ") ?? text.range(of: "required by "),
+              let end = text.range(of: ", which ", range: start.upperBound..<text.endIndex) else { return text }
+        let names = text[start.upperBound..<end.lowerBound].replacingOccurrences(of: " and ", with: ", ")
+            .components(separatedBy: ", ")
+        guard names.count > keep + 1 else { return text }  // "and 1 more" would save nothing
+        return text.replacingCharacters(in: start.upperBound..<end.lowerBound,
+                                        with: names.prefix(keep).joined(separator: ", ") + " and \(names.count - keep) more")
     }
 
     /// `brew uninstall --dry-run` for one package; nil when brew could not be started.

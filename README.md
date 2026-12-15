@@ -95,11 +95,12 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --scratch-pa
 ```
 
 `parity.sh` compares what the app shows with the brew CLI: packages and versions, outdated, active
-versions, pinned and untrusted taps. Start the app with a dump file, then run it:
+versions, pinned and untrusted taps, and that each formula tagged "not needed" is in `brew autoremove -n`.
+Start the app with a dump file, then run it:
 
 ```sh
 open -n build.noindex/Bodega.app --env BODEGA_DUMP=/tmp/ui.tsv
-./parity.sh /tmp/ui.tsv     # expect five "MATCH" lines
+./parity.sh /tmp/ui.tsv     # expect six "MATCH" lines
 ```
 
 The app runs `brew update` at launch and writes the dump again afterwards: run `parity.sh` only once the
