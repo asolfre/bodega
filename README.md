@@ -13,11 +13,11 @@ on as a tree; and see every dependency, dependent and source build before an ins
 Every action is a plain `brew` command; Bodega changes nothing that brew itself would not. No Electron,
 no web view.
 
-![Bodega's main window: installed packages as a tree with sortable columns, outdated versions in orange, "not needed" tags, and the selected package's info panel with license, links, dates, dependencies, and actions](docs/screenshot.png)
+![Bodega's main window: installed packages as a tree with sortable columns and outdated versions in orange; bison is selected, and its info panel shows license, link, dates, why brew keeps it ("Kept by brew": it is required to build glib and gobject-introspection), and actions](docs/screenshot.png)
 
 ![Discover: every Homebrew package matching "tree", with version, license, warnings such as deprecated or disabled, and links to the homepage and the GitHub project](docs/discover.png)
 
-![The Update sheet for harfbuzz: a dependency that would also be upgraded, five packages that use it, and a new dependency that would be installed](docs/update-sheet.png)
+![The Update sheet for pango: two dependencies that would also be upgraded (glib and fribidi) and two packages that use it, also upgraded (graphviz and librsvg)](docs/update-sheet.png)
 
 ## Install
 
