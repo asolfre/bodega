@@ -12,7 +12,7 @@ casks_ok=$?
   if [ "$casks_ok" -eq 0 ]; then
     printf '%s\n' "$casks_out" | sed '/^$/d; s/^\([^ ]*\) /cask	\1	/'
   else
-    python3 -c 'import json,sys;[print(f"cask\t{c[\"token\"]}\t{c[\"installed\"]}") for c in json.load(open(sys.argv[1]))["casks"] if c.get("installed")]' "$T/installed.json"
+    python3 -c 'import json,sys;[print("\t".join(("cask",c["token"],str(c["installed"])))) for c in json.load(open(sys.argv[1]))["casks"] if c.get("installed")]' "$T/installed.json"
   fi; } | sort > "$T/cli.tsv"
 cut -f1-3 "$UI" | sort > "$T/ui.tsv"
 brew outdated -q | sed 's#.*/##' | sort > "$T/cli-out"
