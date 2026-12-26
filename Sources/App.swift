@@ -36,7 +36,7 @@ final class BrewModel: ObservableObject {
 
     func loadKeptBy(_ p: Package) async {
         guard keptByCache[p.id] == nil, !p.untrusted else { return }
-        if let preview = await Brew.uninstallDryRun([p], coreFormulae: coreFormulae) { keptByCache[p.id] = preview.refusal ?? "" }
+        if let preview = await Brew.uninstallDryRun([p]) { keptByCache[p.id] = preview.refusal ?? "" }
     }
 
     /// When set, every refresh writes the listed packages here so the UI state can be diffed against `brew list`.
@@ -130,7 +130,7 @@ final class BrewModel: ObservableObject {
         let cmd = Brew.command("uninstall", packages, coreFormulae: coreFormulae)
         busy = "Checking what brew \(cmd.joined(separator: " ")) would do…"
         cancelled = false
-        let preview = await Brew.uninstallDryRun(packages, coreFormulae: coreFormulae, onStart: { self.running = $0 })
+        let preview = await Brew.uninstallDryRun(packages, command: cmd, onStart: { self.running = $0 })
         running = nil
         busy = nil
         guard !cancelled else { return }
@@ -319,6 +319,7 @@ struct ContentView: View {
     }
 
     private func pruneSelection() {
+        guard !selection.isEmpty else { showInspector = false; return }
         selection.formIntersection(TreeRow.reachableIDs(rows))
         showInspector = !selectedPackages.isEmpty
     }
@@ -449,6 +450,7 @@ struct ContentView: View {
                 HStack {
                     if model.busy != nil { ProgressView().controlSize(.small) }
                     Text(status).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
                         .accessibilityIdentifier("status")
                     if model.running != nil {
                         Button("Cancel") { model.cancel() }.controlSize(.small)

@@ -533,10 +533,10 @@ enum Brew {
     }
 
     /// `brew uninstall --dry-run` for one or more packages; nil when brew could not be started.
-    static func uninstallDryRun(_ packages: [Package], coreFormulae: Set<String>? = nil,
+    static func uninstallDryRun(_ packages: [Package], command: [String]? = nil,
                                 onStart: @MainActor (Process) -> Void = { _ in }) async -> UninstallPreview? {
         guard !packages.isEmpty else { return nil }
-        let cmd = command("uninstall", packages, coreFormulae: coreFormulae)
+        let cmd = command ?? Self.command("uninstall", packages)
         guard let r = try? await capture(cmd + ["--dry-run"], onStart: onStart) else { return nil }
         return parseUninstallDryRun(packages, command: cmd,
                                     out: String(decoding: r.out, as: UTF8.self),

@@ -25,15 +25,10 @@ case "$1" in
       *" --dry-run "*|*" -n "*) exec /opt/homebrew/bin/brew "$@" ;;
       *) echo "$(date +%T) FAKE brew $*" >> "$LOG"; i=0; while [ $i -lt 3000 ]; do i=$((i+1)); echo "fake upgrade output line $i: ==> Pouring something--1.2.3.arm64_sonoma.bottle.tar.gz into /opt/homebrew/Cellar"; done ;;
     esac ;;
-  install)
+  install|uninstall)
     case " $* " in
       *" --dry-run "*|*" -n "*) exec /opt/homebrew/bin/brew "$@" ;;
-      *) echo "$(date +%T) FAKE brew $*" >> "$LOG"; echo "fake install done" ;;
-    esac ;;
-  uninstall)
-    case " $* " in
-      *" --dry-run "*|*" -n "*) exec /opt/homebrew/bin/brew "$@" ;;
-      *) echo "$(date +%T) FAKE brew $*" >> "$LOG"; echo "fake uninstall done" ;;
+      *) echo "$(date +%T) FAKE brew $*" >> "$LOG"; echo "fake $1 done" ;;
     esac ;;
   update|pin|unpin)
     echo "$(date +%T) FAKE brew $*" >> "$LOG"; echo "fake $1 done" ;;

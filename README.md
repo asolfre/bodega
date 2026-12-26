@@ -171,7 +171,7 @@ the tests, builds the app on GitHub's runner and publishes `Bodega-<version>-mac
   version of macOS, it compiles it from source, which can take hours. That was most updates on macOS 14
   (Homebrew Tier 3, no new bottles); on current macOS it is rare. Before an update or install, Bodega
   checks every formula involved, warns before one would compile, and Cancel stops it.
-- **Untrusted taps.** brew refuses to load formulae from taps you have not trusted (`brew trust`).
+- **Untrusted taps.** brew refuses to load formulae and casks from taps you have not trusted (`brew trust`).
   Bodega labels them; actions on them show brew's error.
 - **brew update** runs at launch and on Refresh. Besides fetching new versions, brew rebuilds pkgconf
   from source after a macOS update and moves packages that were renamed or moved to another tap.
