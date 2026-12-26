@@ -86,8 +86,9 @@ struct CleanupPreview {
 
 /// What `brew uninstall --dry-run` says an uninstall would do.
 struct UninstallPreview {
-    let package: Package
-    /// Formulae nothing else needs once it is gone: brew removes them too (unless HOMEBREW_NO_AUTOREMOVE is set).
+    let packages: [Package]
+    let command: [String]
+    /// Formulae nothing else needs once they are gone: brew removes them too (unless HOMEBREW_NO_AUTOREMOVE is set).
     var autoremove: [String] = []
     /// Why brew refuses, e.g. "It is required by graphviz and librsvg, which are currently installed."
     var refusal: String?
@@ -502,16 +503,19 @@ enum Brew {
     /// `brew uninstall --dry-run`: stdout ends with the same list as `brew autoremove -n` (the files it would
     /// remove come first). A refusal comes on stderr: "Error: Refusing to uninstall <keg>\nbecause it is
     /// required by …, which are currently installed.\nYou can override this and force removal with: …".
-    static func parseUninstallDryRun(_ package: Package, out: String, err: String) -> UninstallPreview {
-        var p = UninstallPreview(package: package, autoremove: parseAutoremove(out))
+    /// Single-package refusals drop the leading path (the title already names it); multi-package refusals keep
+    /// the refused formula names so the user sees which package(s) in the selection blocked removal.
+    static func parseUninstallDryRun(_ packages: [Package], command: [String] = [], out: String, err: String) -> UninstallPreview {
+        let cmd = command.isEmpty ? Self.command("uninstall", packages) : command
+        var p = UninstallPreview(packages: packages, command: cmd, autoremove: parseAutoremove(out))
         guard let error = err.range(of: "Error: ") else { return p }
-        let text = err[error.upperBound...].components(separatedBy: "You can override")[0]
-            .split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        if let because = text.range(of: "because ") {
-            let reason = shortenNames(String(text[because.upperBound...]))
+        let text = shortenNames(err[error.upperBound...].components(separatedBy: "You can override")[0]
+            .split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces))
+        if packages.count == 1, let because = text.range(of: "because ") {
+            let reason = text[because.upperBound...]
             p.refusal = reason.prefix(1).uppercased() + reason.dropFirst()
         } else {
-            p.refusal = text
+            p.refusal = text.replacingOccurrences(of: #"/\S+/Cellar/([^/\s]+)/[^\s,]+"#, with: "$1", options: .regularExpression)
         }
         return p
     }
@@ -528,11 +532,15 @@ enum Brew {
                                         with: names.prefix(keep).joined(separator: ", ") + " and \(names.count - keep) more")
     }
 
-    /// `brew uninstall --dry-run` for one package; nil when brew could not be started.
-    static func uninstallDryRun(_ p: Package, onStart: @MainActor (Process) -> Void = { _ in }) async -> UninstallPreview? {
-        let command = p.kind == .cask ? ["uninstall", "--cask", p.name] : ["uninstall", p.name]
-        guard let r = try? await capture(command + ["--dry-run"], onStart: onStart) else { return nil }
-        return parseUninstallDryRun(p, out: String(decoding: r.out, as: UTF8.self), err: String(decoding: r.err, as: UTF8.self))
+    /// `brew uninstall --dry-run` for one or more packages; nil when brew could not be started.
+    static func uninstallDryRun(_ packages: [Package], coreFormulae: Set<String>? = nil,
+                                onStart: @MainActor (Process) -> Void = { _ in }) async -> UninstallPreview? {
+        guard !packages.isEmpty else { return nil }
+        let cmd = command("uninstall", packages, coreFormulae: coreFormulae)
+        guard let r = try? await capture(cmd + ["--dry-run"], onStart: onStart) else { return nil }
+        return parseUninstallDryRun(packages, command: cmd,
+                                    out: String(decoding: r.out, as: UTF8.self),
+                                    err: String(decoding: r.err, as: UTF8.self))
     }
 
     /// The list comes from `brew list --versions` (reads the Cellar/Caskroom), not `brew info --installed`,

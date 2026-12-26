@@ -36,7 +36,7 @@ final class BrewModel: ObservableObject {
 
     func loadKeptBy(_ p: Package) async {
         guard keptByCache[p.id] == nil, !p.untrusted else { return }
-        if let preview = await Brew.uninstallDryRun(p) { keptByCache[p.id] = preview.refusal ?? "" }
+        if let preview = await Brew.uninstallDryRun([p], coreFormulae: coreFormulae) { keptByCache[p.id] = preview.refusal ?? "" }
     }
 
     /// When set, every refresh writes the listed packages here so the UI state can be diffed against `brew list`.
@@ -125,15 +125,16 @@ final class BrewModel: ObservableObject {
     }
 
     /// Dry run of an uninstall before asking: what brew would also autoremove, or why it would refuse.
-    func previewUninstall(_ p: Package) async {
-        guard busy == nil else { return }
-        busy = "Checking what brew uninstall \(p.kind == .cask ? "--cask " : "")\(p.name) would do…"
+    func previewUninstall(_ packages: [Package]) async {
+        guard busy == nil, !packages.isEmpty else { return }
+        let cmd = Brew.command("uninstall", packages, coreFormulae: coreFormulae)
+        busy = "Checking what brew \(cmd.joined(separator: " ")) would do…"
         cancelled = false
-        let preview = await Brew.uninstallDryRun(p, onStart: { self.running = $0 })
+        let preview = await Brew.uninstallDryRun(packages, coreFormulae: coreFormulae, onStart: { self.running = $0 })
         running = nil
         busy = nil
         guard !cancelled else { return }
-        uninstallPreview = preview ?? UninstallPreview(package: p)
+        uninstallPreview = preview ?? UninstallPreview(packages: packages, command: cmd)
     }
 
     /// Shows what the upgrade would really do before it runs. The dry run lists dependencies too
@@ -293,7 +294,6 @@ struct ContentView: View {
     @State private var selection: Set<TreeRow.ID> = []
     @State private var sortOrder = [KeyPathComparator(\TreeRow.sortName)]
     @State private var showInspector = false
-    @State private var pendingUninstall: [Package] = []
     @AppStorage("installedAsTree") private var asTree = false
     @AppStorage("showLog") private var showLog = false
 
@@ -316,10 +316,6 @@ struct ContentView: View {
 
     var selectedPackages: [Package] {
         current == .discover ? [] : Brew.selectedPackages(selection, in: model.packages)
-    }
-
-    private var batchUninstallTitle: String {
-        "Uninstall \(pendingUninstall.count) packages?"
     }
 
     private func pruneSelection() {
@@ -351,26 +347,12 @@ struct ContentView: View {
                    presenting: model.uninstallPreview) { p in
                 if p.refusal == nil {
                     Button("Uninstall", role: .destructive) {
-                        Task { await model.perform(Brew.command("uninstall", [p.package], coreFormulae: model.coreFormulae)) }
+                        Task { await model.perform(p.command) }
                     }
                 }
                 Button(p.refusal == nil ? "Cancel" : "OK", role: .cancel) {}
             } message: { p in
                 Text(uninstallMessage(p))
-            }
-            .confirmationDialog(batchUninstallTitle,
-                                isPresented: Binding<Bool>(get: { !pendingUninstall.isEmpty },
-                                                           set: { if !$0 { pendingUninstall = [] } })) {
-                Button("Uninstall", role: .destructive) {
-                    let pkgs = pendingUninstall
-                    pendingUninstall = []
-                    Task {
-                        guard !pkgs.isEmpty else { return }
-                        await model.perform(Brew.command("uninstall", pkgs, coreFormulae: model.coreFormulae))
-                    }
-                }
-            } message: {
-                if pendingUninstall.count > 1 { Text(nameList(pendingUninstall.map(\.name))) }
             }
     }
 
@@ -454,10 +436,10 @@ struct ContentView: View {
                             Group {
                                 if selected.count == 1 {
                                     PackageInspector(package: selected[0], close: closeInspector,
-                                                     onUninstall: { Task { await model.previewUninstall(selected[0]) } })
+                                                     onUninstall: { Task { await model.previewUninstall([selected[0]]) } })
                                 } else {
                                     MultiPackageInspector(packages: selected, close: closeInspector,
-                                                          onUninstall: { pendingUninstall = selected })
+                                                          onUninstall: { Task { await model.previewUninstall(selected) } })
                                 }
                             }
                             .frame(width: 260)
@@ -532,14 +514,18 @@ struct ContentView: View {
     }
 
     private var uninstallTitle: String {
-        guard let p = model.uninstallPreview else { return "" }
-        return p.refusal == nil ? "Uninstall \(p.package.name)?" : "Can't uninstall \(p.package.name)"
+        guard let p = model.uninstallPreview, !p.packages.isEmpty else { return "" }
+        let what = p.packages.count == 1 ? p.packages[0].name : "\(p.packages.count) packages"
+        return p.refusal == nil ? "Uninstall \(what)?" : "Can't uninstall \(what)"
     }
 
     private func uninstallMessage(_ p: UninstallPreview) -> String {
         if let refusal = p.refusal { return refusal }
-        if p.autoremove.isEmpty { return "Nothing else is removed." }
-        return "brew also removes \(formulae(p.autoremove)) nothing else needs:\n\n\(nameList(p.autoremove))"
+        let extra = p.autoremove.isEmpty
+            ? "Nothing else is removed."
+            : "brew also removes \(formulae(p.autoremove)) nothing else needs:\n\n\(nameList(p.autoremove))"
+        guard p.packages.count > 1 else { return extra }
+        return "\(nameList(p.packages.map(\.name)))\n\n\(extra)"
     }
 
     /// "1 formula", "3 formulae".
@@ -640,7 +626,7 @@ struct ContentView: View {
     /// The row's secondary actions, shared by the ⋯ menu and the right-click menu.
     @ViewBuilder
     func actions(_ p: Package) -> some View {
-        Button("Uninstall…") { Task { await model.previewUninstall(p) } }
+        Button("Uninstall…") { Task { await model.previewUninstall([p]) } }
             .disabled(model.busy != nil)
             .accessibilityIdentifier("uninstall-\(p.name)")
         if p.kind == .formula {
@@ -672,7 +658,7 @@ struct ContentView: View {
                 .disabled(model.busy != nil)
         }
         if !upgradable.isEmpty || !pinnable.isEmpty || !unpinnable.isEmpty { Divider() }
-        Button("Uninstall \(pkgs.count)…", role: .destructive) { pendingUninstall = pkgs }
+        Button("Uninstall \(pkgs.count)…", role: .destructive) { Task { await model.previewUninstall(pkgs) } }
             .disabled(model.busy != nil)
     }
 

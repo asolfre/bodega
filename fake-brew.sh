@@ -30,7 +30,12 @@ case "$1" in
       *" --dry-run "*|*" -n "*) exec /opt/homebrew/bin/brew "$@" ;;
       *) echo "$(date +%T) FAKE brew $*" >> "$LOG"; echo "fake install done" ;;
     esac ;;
-  update|uninstall|pin|unpin)
+  uninstall)
+    case " $* " in
+      *" --dry-run "*|*" -n "*) exec /opt/homebrew/bin/brew "$@" ;;
+      *) echo "$(date +%T) FAKE brew $*" >> "$LOG"; echo "fake uninstall done" ;;
+    esac ;;
+  update|pin|unpin)
     echo "$(date +%T) FAKE brew $*" >> "$LOG"; echo "fake $1 done" ;;
   *) exec /opt/homebrew/bin/brew "$@" ;;
 esac

@@ -279,9 +279,9 @@ import Testing
         ==> Would autoremove 1 unneeded formula:
         oniguruma
         """
-        let ok = Brew.parseUninstallDryRun(jq, out: out, err: "")
-        #expect(ok.autoremove == ["oniguruma"] && ok.refusal == nil)
-        #expect(Brew.parseUninstallDryRun(jq, out: "Would uninstall Cask ghostty\n", err: "").autoremove.isEmpty)
+        let ok = Brew.parseUninstallDryRun([jq], out: out, err: "")
+        #expect(ok.autoremove == ["oniguruma"] && ok.refusal == nil && ok.command == ["uninstall", "--formula", "jq"])
+        #expect(Brew.parseUninstallDryRun([jq], out: "Would uninstall Cask ghostty\n", err: "").autoremove.isEmpty)
 
         let err = """
         Error: Refusing to uninstall /opt/homebrew/Cellar/fribidi/1.0.17
@@ -289,19 +289,19 @@ import Testing
         You can override this and force removal with:
           brew uninstall --ignore-dependencies fribidi
         """
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: err).refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: err).refusal
                 == "It is required by graphviz, librsvg and pango, which are currently installed.")
         let build = "Error: Refusing to uninstall /opt/homebrew/Cellar/help2man/1.49.3_5\n"
             + "because it is required to build fribidi, which is currently installed.\n"
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: build).refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: build).refusal
                 == "It is required to build fribidi, which is currently installed.")
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: "Error: jq is pinned. You must unpin it to uninstall.\n").refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: "Error: jq is pinned. You must unpin it to uninstall.\n").refusal
                 == "jq is pinned. You must unpin it to uninstall.")
 
         // Long lists keep 5 names; 6 stay whole, since "and 1 more" would save nothing.
         let go = "Error: Refusing to uninstall /opt/homebrew/Cellar/go/1.26\nbecause it is required to build "
             + "actionlint, argocd, cloudflared, dive, doctl, gh and git-lfs, which are currently installed.\n"
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: go).refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: go).refusal
                 == "It is required to build actionlint, argocd, cloudflared, dive, doctl and 2 more, which are currently installed.")
         let six = "required by a, b, c, d, e and f, which are currently installed."
         #expect(Brew.shortenNames(six) == six)
@@ -577,5 +577,42 @@ import Testing
         #expect(UpgradePreview(command: ["upgrade"], upgrades: ["jq 1.7 -> 1.8"]).headline == "Update 1 package?")
         #expect(UpgradePreview(command: ["upgrade", "--formula", "jq", "ripgrep"],
                                upgrades: ["jq 1.7 -> 1.8", "ripgrep 14.0 -> 14.1"]).headline == "Update 2 packages?")
+    }
+
+    @Test func batchUninstallDryRunPreservesRefusedNamesAndCommand() {
+        let jq = Package(name: "jq", versions: ["1.8.2"], kind: .formula, tap: "homebrew/core")
+        let ghostty = Package(name: "ghostty", versions: ["1.1.0"], kind: .cask, tap: "homebrew/cask")
+        let fribidi = Package(name: "fribidi", versions: ["1.0.17"], kind: .formula, tap: "homebrew/core")
+        let openssl = Package(name: "openssl@3", versions: ["3.6.5"], kind: .formula, tap: "homebrew/core")
+
+        // Trimmed real `brew uninstall homebrew/core/jq homebrew/cask/ghostty --dry-run` output.
+        let mixedOut = """
+        Would uninstall jq 1.8.2
+        /opt/homebrew/bin/jq
+        Would uninstall Cask ghostty
+        ==> Would autoremove 1 unneeded formula:
+        oniguruma
+        """
+        let cmd = ["uninstall", "homebrew/core/jq", "homebrew/cask/ghostty"]
+        let ok = Brew.parseUninstallDryRun([jq, ghostty], command: cmd, out: mixedOut, err: "")
+        #expect(ok.command == cmd && ok.autoremove == ["oniguruma"] && ok.refusal == nil)
+
+        let oneBlocked = """
+        Error: Refusing to uninstall /opt/homebrew/Cellar/fribidi/1.0.17
+        because it is required by graphviz, librsvg and pango, which are currently installed.
+        You can override this and force removal with:
+          brew uninstall --ignore-dependencies jq fribidi
+        """
+        #expect(Brew.parseUninstallDryRun([jq, fribidi], out: "", err: oneBlocked).refusal
+                == "Refusing to uninstall fribidi because it is required by graphviz, librsvg and pango, which are currently installed.")
+
+        let threeBlocked = """
+        Error: Refusing to uninstall /opt/homebrew/Cellar/fribidi/1.0.17, /opt/homebrew/Cellar/help2man/1.49.3_5 and /opt/homebrew/Cellar/openssl@3/3.6.5
+        because they are required by graphviz, librsvg, pango, python@3.10, python@3.11, python@3.12 and python@3.9, which are currently installed.
+        You can override this and force removal with:
+          brew uninstall --ignore-dependencies fribidi help2man openssl@3
+        """
+        #expect(Brew.parseUninstallDryRun([fribidi, jq, openssl], out: "", err: threeBlocked).refusal
+                == "Refusing to uninstall fribidi, help2man and openssl@3 because they are required by graphviz, librsvg, pango, python@3.10, python@3.11 and 2 more, which are currently installed.")
     }
 }
