@@ -36,7 +36,7 @@ final class BrewModel: ObservableObject {
 
     func loadKeptBy(_ p: Package) async {
         guard keptByCache[p.id] == nil, !p.untrusted else { return }
-        if let preview = await Brew.uninstallDryRun(p) { keptByCache[p.id] = preview.refusal ?? "" }
+        if let preview = await Brew.uninstallDryRun([p]) { keptByCache[p.id] = preview.refusal ?? "" }
     }
 
     /// When set, every refresh writes the listed packages here so the UI state can be diffed against `brew list`.
@@ -62,8 +62,9 @@ final class BrewModel: ObservableObject {
         }
     }
 
-    func perform(_ verb: String, _ name: String, cask: Bool) async {
-        await perform(cask ? [verb, "--cask", name] : [verb, name])
+    var coreFormulae: Set<String>? {
+        guard let catalog, !catalog.isEmpty else { return nil }
+        return Set(catalog.lazy.filter { $0.kind == .formula }.map(\.name))
     }
 
     func perform(_ args: [String]) async {
@@ -124,24 +125,24 @@ final class BrewModel: ObservableObject {
     }
 
     /// Dry run of an uninstall before asking: what brew would also autoremove, or why it would refuse.
-    func previewUninstall(_ p: Package) async {
-        guard busy == nil else { return }
-        busy = "Checking what brew uninstall \(p.kind == .cask ? "--cask " : "")\(p.name) would do…"
+    func previewUninstall(_ packages: [Package]) async {
+        guard busy == nil, !packages.isEmpty else { return }
+        let cmd = Brew.command("uninstall", packages, coreFormulae: coreFormulae)
+        busy = "Checking what brew \(cmd.joined(separator: " ")) would do…"
         cancelled = false
-        let preview = await Brew.uninstallDryRun(p, onStart: { self.running = $0 })
+        let preview = await Brew.uninstallDryRun(packages, command: cmd, onStart: { self.running = $0 })
         running = nil
         busy = nil
         guard !cancelled else { return }
-        uninstallPreview = preview ?? UninstallPreview(package: p)
+        uninstallPreview = preview ?? UninstallPreview(packages: packages, command: cmd)
     }
 
     /// Shows what the upgrade would really do before it runs. The dry run lists dependencies too
     /// (e.g. one you uninstalled), and the bottle check finds every formula that would compile.
     /// A single-package update with nothing else to it starts straight away.
-    func previewUpgrade(_ package: Package? = nil) async {
-        var command = ["upgrade"]
-        if let package { command += package.kind == .cask ? ["--cask", package.name] : [package.name] }
-        await preview(command, single: package != nil)
+    func previewUpgrade(_ packages: [Package] = []) async {
+        let command = packages.isEmpty ? ["upgrade"] : Brew.command("upgrade", packages, coreFormulae: coreFormulae)
+        await preview(command, single: packages.count == 1)
     }
 
     /// Same check before an install: it starts straight away unless it brings dependencies, compiles or warns.
@@ -270,7 +271,18 @@ struct TreeRow: Identifiable {
         return sortOrder.isEmpty ? rows.sorted { $0.sortName < $1.sortName } : rows.sorted(using: sortOrder)
     }
 
-    static func packageID(_ rowID: ID) -> Package.ID { rowID.components(separatedBy: separator).last ?? rowID }
+    static func packageID(_ rowID: ID) -> Package.ID { Brew.packageID(rowID) }
+
+    static func reachableIDs(_ rows: [TreeRow]) -> Set<ID> {
+        var ids: Set<ID> = []
+        func walk(_ list: [TreeRow]) {
+            for r in list where ids.insert(r.id).inserted {
+                if let kids = r.children { walk(kids) }
+            }
+        }
+        walk(rows)
+        return ids
+    }
 }
 
 struct ContentView: View {
@@ -302,9 +314,19 @@ struct ContentView: View {
         model.packages.filter { current.includes($0) && (text.isEmpty || $0.name.localizedCaseInsensitiveContains(text)) }
     }
 
-    var selectedPackage: Package? {
-        guard current != .discover, selection.count == 1, let id = selection.first else { return nil }
-        return model.packages.first { $0.id == TreeRow.packageID(id) }
+    var selectedPackages: [Package] {
+        current == .discover ? [] : Brew.selectedPackages(selection, in: model.packages)
+    }
+
+    private func pruneSelection() {
+        guard !selection.isEmpty else { showInspector = false; return }
+        selection.formIntersection(TreeRow.reachableIDs(rows))
+        showInspector = !selectedPackages.isEmpty
+    }
+
+    private func closeInspector() {
+        showInspector = false
+        selection.removeAll()
     }
 
     var body: some View {
@@ -326,7 +348,7 @@ struct ContentView: View {
                    presenting: model.uninstallPreview) { p in
                 if p.refusal == nil {
                     Button("Uninstall", role: .destructive) {
-                        Task { await model.perform("uninstall", p.package.name, cask: p.package.kind == .cask) }
+                        Task { await model.perform(p.command) }
                     }
                 }
                 Button(p.refusal == nil ? "Cancel" : "OK", role: .cancel) {}
@@ -351,7 +373,11 @@ struct ContentView: View {
         } detail: {
             detailPane
         }
-        .onChange(of: selection) { _, new in showInspector = new.count == 1 }
+        .onChange(of: selection) { _, _ in showInspector = !selectedPackages.isEmpty }
+        .onChange(of: section) { _, _ in selection.removeAll(); showInspector = false }
+        .onChange(of: model.packages) { _, _ in pruneSelection() }
+        .onChange(of: text) { _, _ in pruneSelection() }
+        .onChange(of: asTree) { _, _ in pruneSelection() }
         .frame(minWidth: 860, minHeight: 520)
         .searchable(text: $text, placement: .toolbar,
                     prompt: current == .discover ? "Search all Homebrew packages" : "Filter \(current.rawValue.lowercased())")
@@ -403,16 +429,20 @@ struct ContentView: View {
                 } else if !model.loaded {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
+                    let selected = selectedPackages
                     HStack(spacing: 0) {
                         table
-                        if showInspector, let pkg = selectedPackage {
+                        if showInspector, !selected.isEmpty {
                             Divider()
-                            PackageInspector(package: pkg, close: {
-                                showInspector = false
-                                selection.removeAll()
-                            }, onUninstall: {
-                                Task { await model.previewUninstall(pkg) }
-                            })
+                            Group {
+                                if selected.count == 1 {
+                                    PackageInspector(package: selected[0], close: closeInspector,
+                                                     onUninstall: { Task { await model.previewUninstall([selected[0]]) } })
+                                } else {
+                                    MultiPackageInspector(packages: selected, close: closeInspector,
+                                                          onUninstall: { Task { await model.previewUninstall(selected) } })
+                                }
+                            }
                             .frame(width: 260)
                         }
                     }
@@ -420,6 +450,7 @@ struct ContentView: View {
                 HStack {
                     if model.busy != nil { ProgressView().controlSize(.small) }
                     Text(status).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
                         .accessibilityIdentifier("status")
                     if model.running != nil {
                         Button("Cancel") { model.cancel() }.controlSize(.small)
@@ -485,14 +516,18 @@ struct ContentView: View {
     }
 
     private var uninstallTitle: String {
-        guard let p = model.uninstallPreview else { return "" }
-        return p.refusal == nil ? "Uninstall \(p.package.name)?" : "Can't uninstall \(p.package.name)"
+        guard let p = model.uninstallPreview, !p.packages.isEmpty else { return "" }
+        let what = p.packages.count == 1 ? p.packages[0].name : "\(p.packages.count) packages"
+        return p.refusal == nil ? "Uninstall \(what)?" : "Can't uninstall \(what)"
     }
 
     private func uninstallMessage(_ p: UninstallPreview) -> String {
         if let refusal = p.refusal { return refusal }
-        if p.autoremove.isEmpty { return "Nothing else is removed." }
-        return "brew also removes \(formulae(p.autoremove)) nothing else needs:\n\n\(nameList(p.autoremove))"
+        let extra = p.autoremove.isEmpty
+            ? "Nothing else is removed."
+            : "brew also removes \(formulae(p.autoremove)) nothing else needs:\n\n\(nameList(p.autoremove))"
+        guard p.packages.count > 1 else { return extra }
+        return "\(nameList(p.packages.map(\.name)))\n\n\(extra)"
     }
 
     /// "1 formula", "3 formulae".
@@ -518,6 +553,7 @@ struct ContentView: View {
                 let p = r.package
                 HStack(spacing: 4) {
                     Text(p.name).lineLimit(1).truncationMode(.tail)
+                        .accessibilityIdentifier("row-\(r.id)")
                     if r.inTree, let n = r.children?.count {
                         Text("\(n) deps").font(.caption).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                     }
@@ -567,7 +603,7 @@ struct ContentView: View {
                 HStack {
                     Spacer()
                     if p.latest != nil {
-                        Button("Update") { Task { await model.previewUpgrade(p) } }
+                        Button("Update") { Task { await model.previewUpgrade([p]) } }
                             .disabled(p.pinned || model.busy != nil)
                             .accessibilityIdentifier("update-\(p.name)")
                     }
@@ -580,24 +616,52 @@ struct ContentView: View {
             }.width(110)
         }
         .contextMenu(forSelectionType: TreeRow.ID.self) { ids in
-            if ids.count == 1, let id = ids.first,
-               let p = model.packages.first(where: { $0.id == TreeRow.packageID(id) }) { actions(p) }
+            let pkgs = Brew.selectedPackages(ids, in: model.packages)
+            if pkgs.count == 1 {
+                actions(pkgs[0])
+            } else if pkgs.count > 1 {
+                batchMenuActions(pkgs)
+            }
         }
     }
 
     /// The row's secondary actions, shared by the ⋯ menu and the right-click menu.
     @ViewBuilder
     func actions(_ p: Package) -> some View {
-        Button("Uninstall…") { Task { await model.previewUninstall(p) } }
+        Button("Uninstall…") { Task { await model.previewUninstall([p]) } }
             .disabled(model.busy != nil)
             .accessibilityIdentifier("uninstall-\(p.name)")
         if p.kind == .formula {
             Button(p.pinned ? "Unpin" : "Pin") {
-                Task { await model.perform(p.pinned ? "unpin" : "pin", p.name, cask: false) }
+                Task { await model.perform(Brew.command(p.pinned ? "unpin" : "pin", [p])) }
             }
             .disabled(model.busy != nil)
             .accessibilityIdentifier("\(p.pinned ? "unpin" : "pin")-\(p.name)")
         }
+    }
+
+    @ViewBuilder
+    func batchMenuActions(_ pkgs: [Package]) -> some View {
+        let upgradable = Brew.upgradablePackages(pkgs)
+        let pinnable = Brew.pinnableFormulae(pkgs)
+        let unpinnable = Brew.unpinnableFormulae(pkgs)
+        if !upgradable.isEmpty {
+            Button(Brew.batchUpdateTitle(upgradable)) {
+                Task { await model.previewUpgrade(upgradable) }
+            }
+            .disabled(model.busy != nil)
+        }
+        if !pinnable.isEmpty {
+            Button("Pin (\(pinnable.count))") { Task { await model.perform(Brew.command("pin", pinnable)) } }
+                .disabled(model.busy != nil)
+        }
+        if !unpinnable.isEmpty {
+            Button("Unpin (\(unpinnable.count))") { Task { await model.perform(Brew.command("unpin", unpinnable)) } }
+                .disabled(model.busy != nil)
+        }
+        if !upgradable.isEmpty || !pinnable.isEmpty || !unpinnable.isEmpty { Divider() }
+        Button("Uninstall \(pkgs.count)…", role: .destructive) { Task { await model.previewUninstall(pkgs) } }
+            .disabled(model.busy != nil)
     }
 
     var outdated: Int { model.packages.filter { $0.latest != nil }.count }
@@ -609,6 +673,16 @@ struct ContentView: View {
         let f = model.packages.filter { $0.kind == .formula }.count
         return "\(f) formulae, \(model.packages.count - f) casks, \(outdated) outdated"
     }
+}
+
+private func inspectorCloseButton(_ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            .padding(4).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help("Close info")
+    .accessibilityIdentifier("inspector-close")
 }
 
 /// Details for the selected installed package: description, links, tags, dates, tap, dependencies,
@@ -655,13 +729,7 @@ struct PackageInspector: View {
                             Text(package.kind.rawValue).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button(action: close) {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                .padding(4).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Close info")
-                        .accessibilityIdentifier("inspector-close")
+                        inspectorCloseButton(close)
                     }
 
                     if let desc = m?.desc, !desc.isEmpty {
@@ -738,7 +806,7 @@ struct PackageInspector: View {
 
             VStack(spacing: 6) {
                 if let latest = package.latest {
-                    Button { Task { await model.previewUpgrade(package) } } label: {
+                    Button { Task { await model.previewUpgrade([package]) } } label: {
                         Text("Update to \(latest)").lineLimit(1).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -748,7 +816,7 @@ struct PackageInspector: View {
                 HStack(spacing: 8) {
                     if package.kind == .formula {
                         Button {
-                            Task { await model.perform(package.pinned ? "unpin" : "pin", package.name, cask: false) }
+                            Task { await model.perform(Brew.command(package.pinned ? "unpin" : "pin", [package])) }
                         } label: {
                             Text(package.pinned ? "Unpin" : "Pin").frame(maxWidth: .infinity)
                         }
@@ -798,6 +866,102 @@ struct PackageInspector: View {
                 Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// Summary and batch actions when 2 or more installed packages are selected.
+struct MultiPackageInspector: View {
+    @EnvironmentObject var model: BrewModel
+    let packages: [Package]
+    let close: () -> Void
+    let onUninstall: () -> Void
+
+    private var summary: String {
+        let f = packages.filter { $0.kind == .formula }.count
+        let c = packages.count - f
+        var parts: [String] = []
+        if f > 0 { parts.append("\(f) \(f == 1 ? "formula" : "formulae")") }
+        if c > 0 { parts.append("\(c) \(c == 1 ? "cask" : "casks")") }
+        let out = packages.filter { $0.latest != nil }.count
+        if out > 0 { parts.append("\(out) outdated") }
+        return parts.joined(separator: ", ")
+    }
+
+    var body: some View {
+        let upgradable = Brew.upgradablePackages(packages)
+        let pinnable = Brew.pinnableFormulae(packages)
+        let unpinnable = Brew.unpinnableFormulae(packages)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(packages.count) Selected").font(.title3).bold()
+                            Text(summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        inspectorCloseButton(close)
+                    }
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(packages) { p in
+                            HStack(spacing: 6) {
+                                Text(p.name).lineLimit(1).truncationMode(.tail)
+                                Spacer()
+                                if p.pinned {
+                                    Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
+                                }
+                                if let latest = p.latest {
+                                    Text(latest).font(.caption).foregroundStyle(.orange).lineLimit(1)
+                                } else {
+                                    Text(p.kind.rawValue).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .font(.callout)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            Divider()
+            VStack(spacing: 6) {
+                if !upgradable.isEmpty {
+                    Button { Task { await model.previewUpgrade(upgradable) } } label: {
+                        Text(Brew.batchUpdateTitle(upgradable))
+                            .lineLimit(1).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy != nil)
+                    .accessibilityIdentifier("multi-update")
+                }
+                if !pinnable.isEmpty || !unpinnable.isEmpty {
+                    HStack(spacing: 8) {
+                        if !pinnable.isEmpty {
+                            Button { Task { await model.perform(Brew.command("pin", pinnable)) } } label: {
+                                Text("Pin (\(pinnable.count))").lineLimit(1).frame(maxWidth: .infinity)
+                            }
+                            .disabled(model.busy != nil)
+                            .accessibilityIdentifier("multi-pin")
+                        }
+                        if !unpinnable.isEmpty {
+                            Button { Task { await model.perform(Brew.command("unpin", unpinnable)) } } label: {
+                                Text("Unpin (\(unpinnable.count))").lineLimit(1).frame(maxWidth: .infinity)
+                            }
+                            .disabled(model.busy != nil)
+                            .accessibilityIdentifier("multi-unpin")
+                        }
+                    }
+                }
+                Button(role: .destructive, action: onUninstall) {
+                    Text("Uninstall \(packages.count)…").lineLimit(1).frame(maxWidth: .infinity)
+                }
+                .disabled(model.busy != nil)
+                .accessibilityIdentifier("multi-uninstall")
+            }
+            .padding(12)
+        }
+        .accessibilityIdentifier("multi-inspector")
     }
 }
 
@@ -1002,9 +1166,7 @@ struct UpgradeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(preview.upgrades.isEmpty ? "Nothing to \(verb.lowercased())"
-                 : preview.command.count > 1 ? "\(verb) \(preview.command.last ?? "")?"
-                 : "\(verb) \(preview.upgrades.count) packages?")
+            Text(preview.headline)
                 .font(.headline)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {

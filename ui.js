@@ -1,5 +1,5 @@
 // Drives Bodega through Accessibility for end-to-end checks. Needs Accessibility for the calling app.
-// osascript -l JavaScript ui.js click <id> | select <id> | type <id> <text> [submit] | read <id> | exists <id> | wait <id> [sec]
+// osascript -l JavaScript ui.js click <id> | select <id> [<id2> …] | type <id> <text> [submit] | read <id> | exists <id> | wait <id> [sec]
 //                             | dialog <button title>   (presses a button in the confirmation dialog)
 //                             | close-window            (Cmd-W; the close button is not found while the app is busy)
 // One copy at a time: System Events resolves every control by the name "Bodega", so it would drive the first copy.
@@ -10,35 +10,47 @@ function run(argv) {
   var cmd = argv[0], id = argv[1];
 
   function ident(el) { try { return el.attributes.byName("AXIdentifier").value(); } catch (e) { return null; } }
-  function find(target) {
+  function findMany(targets) {
     // Depth-first with early exit, sheets first; skip columns/scroll bars (they repeat every cell).
     // Update-sheet controls are only looked for in sheets: walking the 200+ row table takes minutes.
-    var sheetOnly = /^upgrade-/.test(target);
+    var found = {}, remaining = 0;
+    targets.forEach(function (t) { if (!(t in found)) { found[t] = null; remaining++; } });
+    var sheetOnly = targets.length > 0 && targets.every(function (t) { return /^upgrade-/.test(t); });
     var roots = [];
     proc.windows().forEach(function (w) { try { w.sheets().forEach(function (s) { roots.push(s); }); } catch (e) {} });
     // Toolbars before the window: the window's own walk reaches the table first.
     if (!sheetOnly) proc.windows().forEach(function (w) { try { w.toolbars().forEach(function (t) { roots.push(t); }); } catch (e) {} });
     if (!sheetOnly) proc.windows().forEach(function (w) { roots.push(w); });
     function dfs(el) {
-      var id = ident(el);
-      if (id === target) return el;
+      var cur = ident(el);
+      if (cur && (cur in found) && !found[cur]) {
+        found[cur] = el;
+        if (--remaining === 0) return true;
+      }
       // The toolbar search field (.searchable) cannot be given an id: it answers to "filter-field".
-      if (target === "filter-field" && !id) { try { if (el.role() === "AXTextField" && el.subrole() === "AXSearchField") return el; } catch (e) {} }
-      var kids; try { kids = el.uiElements(); } catch (e) { return null; }
+      if (("filter-field" in found) && !found["filter-field"] && !cur) {
+        try {
+          if (el.role() === "AXTextField" && el.subrole() === "AXSearchField") {
+            found["filter-field"] = el;
+            if (--remaining === 0) return true;
+          }
+        } catch (e) {}
+      }
+      var kids; try { kids = el.uiElements(); } catch (e) { return false; }
       var later = [];  // tables last: their rows take the longest to walk, and most ids are outside them
       for (var i = 0; i < kids.length; i++) {
         var r = ""; try { r = kids[i].role(); } catch (e) {}
         if (r === "AXColumn" || r === "AXScrollBar") continue;
         if (r === "AXTable" || r === "AXOutline" || r === "AXScrollArea") { later.push(kids[i]); continue; }
-        var hit = dfs(kids[i]);
-        if (hit) return hit;
+        if (dfs(kids[i])) return true;
       }
-      for (var j = 0; j < later.length; j++) { var h = dfs(later[j]); if (h) return h; }
-      return null;
+      for (var j = 0; j < later.length; j++) { if (dfs(later[j])) return true; }
+      return false;
     }
-    for (var j = 0; j < roots.length; j++) { var hit = dfs(roots[j]); if (hit) return hit; }
-    return null;
+    for (var j = 0; j < roots.length && remaining > 0; j++) dfs(roots[j]);
+    return found;
   }
+  function find(target) { return findMany([target])[target] || null; }
   function need(target) {
     var el = find(target);
     if (!el) throw new Error("not found: " + target);
@@ -61,11 +73,23 @@ function run(argv) {
     if (argv[3] === "submit") se.keyCode(36);
     return "typed into " + id + ": " + f.value();
   }
-  if (cmd === "select") {  // sidebar rows: AXPress does not select a list row
-    var row = need(id);
-    while (row.role() !== "AXRow") row = row.attributes.byName("AXParent").value();
-    row.selected = true;
-    return "selected " + id;
+  if (cmd === "select") {  // sidebar or table rows: resolves all targets in one tree walk
+    var targets = argv.slice(1);
+    if (!targets.length) throw new Error("select requires at least one id");
+    var found = findMany(targets);
+    var rows = targets.map(function (t) {
+      var row = found[t];
+      if (!row) throw new Error("not found: " + t);
+      while (row.role() !== "AXRow") row = row.attributes.byName("AXParent").value();
+      return row;
+    });
+    try {
+      var owner = rows[0].attributes.byName("AXParent").value();
+      owner.attributes.byName("AXSelectedRows").value = rows;
+    } catch (e) {
+      rows.forEach(function (r) { r.selected = true; });
+    }
+    return "selected " + targets.join(", ");
   }
   if (cmd === "read") { var el = need(id); try { return String(el.value()); } catch (e) { return String(el.name()); } }
   if (cmd === "exists") { return find(id) ? "yes" : "no"; }

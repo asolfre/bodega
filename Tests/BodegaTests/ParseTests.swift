@@ -213,6 +213,37 @@ import Testing
         #expect(!Brew.isUntrusted(tap: nil, name: "local", trust: [:]))                            // no receipt tap
     }
 
+    @Test func casksFromCaskroomAndUntrustedCaskRule() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("bodega-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let caskroom = base.appendingPathComponent("Caskroom")
+        try fm.createDirectory(at: base.appendingPathComponent("Outside/sneaky/1.0"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("digup/.metadata/0.6.1"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("digup/.metadata/0.5.0"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("digup/.metadata/.previous"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: caskroom.appendingPathComponent("digup/.metadata/INSTALL_RECEIPT.json"))
+        try fm.createDirectory(at: caskroom.appendingPathComponent("openlens/.metadata"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("openlens/6.5.2-366"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: caskroom.appendingPathComponent("old-digup"),
+                                  withDestinationURL: caskroom.appendingPathComponent("digup"))
+        try fm.createSymbolicLink(at: caskroom.appendingPathComponent("escaped"),
+                                  withDestinationURL: base.appendingPathComponent("Outside/sneaky"))
+        try fm.createDirectory(at: caskroom.appendingPathComponent("-badflag/1.0"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: caskroom.appendingPathComponent("empty-cask"), withIntermediateDirectories: true)
+
+        let casks = Brew.casksFromCaskroom(caskroom, latest: ["cask:digup": "0.7.0"])
+        #expect(casks.map(\.name) == ["digup", "openlens"])
+        #expect(casks[0].versions == ["0.5.0", "0.6.1"])
+        #expect(casks[0].latest == "0.7.0")
+        #expect(casks[1].versions == ["6.5.2-366"])
+
+        let trust: [String: Any] = ["taps": ["mongodb/brew"], "formulae": ["arahim3/tap/digup"], "casks": ["trusted/tap/app"]]
+        #expect(Brew.isUntrusted(tap: "arahim3/tap", name: "digup", kind: .cask, trust: trust))
+        #expect(!Brew.isUntrusted(tap: "trusted/tap", name: "app", kind: .cask, trust: trust))
+        #expect(!Brew.isUntrusted(tap: "homebrew/cask", name: "ghostty", kind: .cask, trust: [:]))
+    }
+
     @Test func cleanupDryRun() {
         let out = """
         Would remove: /opt/homebrew/Cellar/cmake/4.4.3 (4,159 files, 68.7MB)
@@ -248,9 +279,9 @@ import Testing
         ==> Would autoremove 1 unneeded formula:
         oniguruma
         """
-        let ok = Brew.parseUninstallDryRun(jq, out: out, err: "")
-        #expect(ok.autoremove == ["oniguruma"] && ok.refusal == nil)
-        #expect(Brew.parseUninstallDryRun(jq, out: "Would uninstall Cask ghostty\n", err: "").autoremove.isEmpty)
+        let ok = Brew.parseUninstallDryRun([jq], out: out, err: "")
+        #expect(ok.autoremove == ["oniguruma"] && ok.refusal == nil && ok.command == ["uninstall", "--formula", "jq"])
+        #expect(Brew.parseUninstallDryRun([jq], out: "Would uninstall Cask ghostty\n", err: "").autoremove.isEmpty)
 
         let err = """
         Error: Refusing to uninstall /opt/homebrew/Cellar/fribidi/1.0.17
@@ -258,19 +289,19 @@ import Testing
         You can override this and force removal with:
           brew uninstall --ignore-dependencies fribidi
         """
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: err).refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: err).refusal
                 == "It is required by graphviz, librsvg and pango, which are currently installed.")
         let build = "Error: Refusing to uninstall /opt/homebrew/Cellar/help2man/1.49.3_5\n"
             + "because it is required to build fribidi, which is currently installed.\n"
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: build).refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: build).refusal
                 == "It is required to build fribidi, which is currently installed.")
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: "Error: jq is pinned. You must unpin it to uninstall.\n").refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: "Error: jq is pinned. You must unpin it to uninstall.\n").refusal
                 == "jq is pinned. You must unpin it to uninstall.")
 
         // Long lists keep 5 names; 6 stay whole, since "and 1 more" would save nothing.
         let go = "Error: Refusing to uninstall /opt/homebrew/Cellar/go/1.26\nbecause it is required to build "
             + "actionlint, argocd, cloudflared, dive, doctl, gh and git-lfs, which are currently installed.\n"
-        #expect(Brew.parseUninstallDryRun(jq, out: "", err: go).refusal
+        #expect(Brew.parseUninstallDryRun([jq], out: "", err: go).refusal
                 == "It is required to build actionlint, argocd, cloudflared, dive, doctl and 2 more, which are currently installed.")
         let six = "required by a, b, c, d, e and f, which are currently installed."
         #expect(Brew.shortenNames(six) == six)
@@ -477,5 +508,111 @@ import Testing
         #expect(Brew.parseCaveats(["casks": [["caveats": "Requires Java"]]], kind: .cask) == "Requires Java")
         #expect(Brew.parseCaveats(["formulae": [["caveats": NSNull()]]], kind: .formula).isEmpty)
         #expect(Brew.parseCaveats([:], kind: .cask).isEmpty)
+    }
+
+    @Test func selectedPackagesDeduplicatesTreePathsAndSortsTies() {
+        let pkgs = [
+            Package(name: "jq", versions: ["1.8"], kind: .formula),
+            Package(name: "docker", versions: ["27.0"], kind: .formula),
+            Package(name: "docker", versions: ["4.35"], kind: .cask),
+            Package(name: "libssh2", versions: ["1.11"], kind: .formula),
+        ]
+        let rowIDs: Set<String> = [
+            "formula:cargo-c › formula:libssh2",
+            "formula:cargo-c › formula:libgit2 › formula:libssh2",
+            "formula:docker",
+            "cask:docker",
+            "formula:uninstalled",
+        ]
+        let selected = Brew.selectedPackages(rowIDs, in: pkgs)
+        #expect(selected.map(\.id) == ["cask:docker", "formula:docker", "formula:libssh2"])
+    }
+
+    @Test func reachableRowIDsPrunesHiddenAndModeSwitchedRows() {
+        var cargo = Package(name: "cargo-c", versions: ["0.10"], kind: .formula)
+        cargo.deps = ["formula:libgit2"]
+        let libgit2 = Package(name: "libgit2", versions: ["1.9"], kind: .formula)
+        let jq = Package(name: "jq", versions: ["1.8"], kind: .formula)
+        let index = Dictionary(uniqueKeysWithValues: [cargo, libgit2, jq].map { ($0.id, $0) })
+
+        let treeRows = [TreeRow(package: cargo, index: index), TreeRow(package: jq, index: index)]
+        #expect(TreeRow.reachableIDs(treeRows) == ["formula:cargo-c", "formula:cargo-c › formula:libgit2", "formula:jq"])
+
+        // Switching to flat List (or filtering out jq) drops nested tree path IDs and hidden rows.
+        var selection: Set<String> = ["formula:cargo-c › formula:libgit2", "formula:jq"]
+        let filteredFlatRows = [TreeRow(package: cargo), TreeRow(package: libgit2)]
+        selection.formIntersection(TreeRow.reachableIDs(filteredFlatRows))
+        #expect(selection.isEmpty)
+    }
+
+    @Test func commandAndBatchEligibilityHandleMixedAndUntrusted() {
+        let hex = Package(name: "hex", versions: ["1.0"], kind: .formula, latest: "1.1", tap: "homebrew/core")
+        let terraform = Package(name: "terraform", versions: ["1.5.7"], kind: .formula, tap: "homebrew/core")
+        let pinned = Package(name: "ripgrep", versions: ["14.0"], kind: .formula, latest: "14.1", pinned: true, tap: "homebrew/core")
+        let untrustedUnpinned = Package(name: "acli", versions: ["1.0"], kind: .formula, untrusted: true, tap: "atlassian/tap")
+        let untrustedPinned = Package(name: "pup", versions: ["1.0"], kind: .formula, pinned: true, untrusted: true, tap: "datadog-labs/pack")
+        let docker = Package(name: "docker", versions: ["4.35"], kind: .cask, latest: "4.36", tap: "homebrew/cask")
+        let openlens = Package(name: "openlens", versions: ["6.5.2"], kind: .cask)
+        let digup = Package(name: "digup", versions: ["0.6.1"], kind: .cask, untrusted: true, tap: "arahim3/tap")
+
+        #expect(Brew.command("upgrade", []) == ["upgrade"])
+        #expect(Brew.command("upgrade", [hex, terraform]) == ["upgrade", "--formula", "hex", "terraform"])
+        #expect(Brew.command("uninstall", [docker, openlens]) == ["uninstall", "--cask", "docker", "openlens"])
+        #expect(Brew.command("uninstall", [docker, hex, openlens, terraform, digup], coreFormulae: ["hex"])
+                == ["uninstall", "homebrew/cask/docker", "homebrew/core/hex", "openlens", "terraform", "digup"])
+
+        let batch = [hex, terraform, pinned, untrustedUnpinned, untrustedPinned, docker]
+        #expect(Brew.upgradablePackages(batch).map(\.id) == ["formula:hex", "cask:docker"])
+        #expect(Brew.batchUpdateTitle([hex]) == "Update hex")
+        #expect(Brew.batchUpdateTitle([hex, docker]) == "Update 2 Outdated…")
+        #expect(Brew.pinnableFormulae(batch).map(\.name) == ["hex", "terraform"])
+        #expect(Brew.unpinnableFormulae(batch).map(\.name) == ["ripgrep"])
+    }
+
+    @Test func upgradePreviewHeadlineHandlesSingleBatchAndInstall() {
+        #expect(UpgradePreview(command: ["upgrade"]).headline == "Nothing to update")
+        #expect(UpgradePreview(command: ["install", "tree"]).headline == "Nothing to install")
+        #expect(UpgradePreview(command: ["upgrade", "--formula", "jq"], upgrades: ["jq 1.7 -> 1.8"]).headline == "Update jq?")
+        #expect(UpgradePreview(command: ["install", "--cask", "iterm2"], upgrades: ["iterm2"]).headline == "Install iterm2?")
+        #expect(UpgradePreview(command: ["upgrade"], upgrades: ["jq 1.7 -> 1.8"]).headline == "Update 1 package?")
+        #expect(UpgradePreview(command: ["upgrade", "--formula", "jq", "ripgrep"],
+                               upgrades: ["jq 1.7 -> 1.8", "ripgrep 14.0 -> 14.1"]).headline == "Update 2 packages?")
+    }
+
+    @Test func batchUninstallDryRunPreservesRefusedNamesAndCommand() {
+        let jq = Package(name: "jq", versions: ["1.8.2"], kind: .formula, tap: "homebrew/core")
+        let ghostty = Package(name: "ghostty", versions: ["1.1.0"], kind: .cask, tap: "homebrew/cask")
+        let fribidi = Package(name: "fribidi", versions: ["1.0.17"], kind: .formula, tap: "homebrew/core")
+        let openssl = Package(name: "openssl@3", versions: ["3.6.5"], kind: .formula, tap: "homebrew/core")
+
+        // Trimmed real `brew uninstall homebrew/core/jq homebrew/cask/ghostty --dry-run` output.
+        let mixedOut = """
+        Would uninstall jq 1.8.2
+        /opt/homebrew/bin/jq
+        Would uninstall Cask ghostty
+        ==> Would autoremove 1 unneeded formula:
+        oniguruma
+        """
+        let cmd = ["uninstall", "homebrew/core/jq", "homebrew/cask/ghostty"]
+        let ok = Brew.parseUninstallDryRun([jq, ghostty], command: cmd, out: mixedOut, err: "")
+        #expect(ok.command == cmd && ok.autoremove == ["oniguruma"] && ok.refusal == nil)
+
+        let oneBlocked = """
+        Error: Refusing to uninstall /opt/homebrew/Cellar/fribidi/1.0.17
+        because it is required by graphviz, librsvg and pango, which are currently installed.
+        You can override this and force removal with:
+          brew uninstall --ignore-dependencies jq fribidi
+        """
+        #expect(Brew.parseUninstallDryRun([jq, fribidi], out: "", err: oneBlocked).refusal
+                == "Refusing to uninstall fribidi because it is required by graphviz, librsvg and pango, which are currently installed.")
+
+        let threeBlocked = """
+        Error: Refusing to uninstall /opt/homebrew/Cellar/fribidi/1.0.17, /opt/homebrew/Cellar/help2man/1.49.3_5 and /opt/homebrew/Cellar/openssl@3/3.6.5
+        because they are required by graphviz, librsvg, pango, python@3.10, python@3.11, python@3.12 and python@3.9, which are currently installed.
+        You can override this and force removal with:
+          brew uninstall --ignore-dependencies fribidi help2man openssl@3
+        """
+        #expect(Brew.parseUninstallDryRun([fribidi, jq, openssl], out: "", err: threeBlocked).refusal
+                == "Refusing to uninstall fribidi, help2man and openssl@3 because they are required by graphviz, librsvg, pango, python@3.10, python@3.11 and 2 more, which are currently installed.")
     }
 }

@@ -64,6 +64,7 @@ The SwiftPM build folder lives in `$TMPDIR/bodega-build`, outside the project. T
 | Search and install (**Discover** in the sidebar, ⌘N: every Homebrew package, narrowed as you type in the toolbar field; each row shows version, license, warnings (disabled, deprecated, "no bottle for this Mac", needs Rosetta) and links to the homepage and the GitHub/GitLab/Codeberg project) | the package list `brew update` keeps in Homebrew's cache, `brew install` |
 | Update one package / Update all | `brew upgrade [name]`, after `brew upgrade --dry-run` |
 | Uninstall (first says what brew would also autoremove, or why it refuses), pin, unpin | `brew uninstall`, after `brew uninstall --dry-run`; `brew pin`, `brew unpin` |
+| Multi-select batch actions (⌘-click, ⇧-click or ⌘A two or more rows for batch Update, Pin/Unpin and Uninstall in the side panel or right-click menu) | one `brew upgrade`, `brew pin`, `brew unpin` or `brew uninstall` call (with dry-run checks before Update and Uninstall) |
 | Clean up | `brew cleanup`, after `brew cleanup -n` |
 | Autoremove unused dependencies (the "not needed" tag) | `brew autoremove`, after `brew autoremove -n` |
 | Sortable columns (Name, Type, Installed, Latest) | client-side sort in list and tree views |
@@ -124,16 +125,18 @@ write to the same `Bodega.log`.
   `osascript -l JavaScript ui.js click update-jq`, `type filter-field jq`, `read status`,
   `wait <id> [sec]`, `dialog <button>`, `sheet-text`, `sheet-ids`, `enabled <id>`, `close-window`.
   Sidebar sections are chosen with `select sidebar-<name>` (`installed`, `outdated`, `pinned`,
-  `formulae`, `casks`, `discover`). To search Homebrew: `select sidebar-discover`, then
+  `formulae`, `casks`, `discover`); table rows can be selected singly or in batches with
+  `select row-<id> [row-<id2> …]` (opening `multi-inspector` with `multi-update`, `multi-pin`,
+  `multi-unpin`, `multi-uninstall`). To search Homebrew: `select sidebar-discover`, then
   `type filter-field tree`; each row's button is `install-formula:tree`. Uninstall and Pin sit in each
   row's ⋯ menu (`click actions-jq`) and right-click menu.
   After launch the rows appear before the buttons work: they stay disabled until `brew update` ends,
   so repeat `enabled refresh-button` until it says `enabled` before clicking.
 - `shot.sh out.png` captures the Bodega window, on any display.
-- `fake-brew.sh` stands in for brew so confirmations can be tested safely. A real `cleanup`,
-  `upgrade` or `install` is only written to `$TMPDIR/bodega/fake-actions.log`; everything else goes to
-  real brew. Copy it to a local folder first (macOS may not let the app run a script from a cloud-synced
-  folder), then start the app with it:
+- `fake-brew.sh` stands in for brew so confirmations can be tested safely. A real `update`, `cleanup`,
+  `autoremove`, `upgrade`, `install`, `uninstall`, `pin` or `unpin` is only written to
+  `$TMPDIR/bodega/fake-actions.log`; everything else goes to real brew. Copy it to a local folder first
+  (macOS may not let the app run a script from a cloud-synced folder), then start the app with it:
 
   ```sh
   cp fake-brew.sh "$TMPDIR/bodega/fake-brew.sh"
@@ -168,7 +171,7 @@ the tests, builds the app on GitHub's runner and publishes `Bodega-<version>-mac
   version of macOS, it compiles it from source, which can take hours. That was most updates on macOS 14
   (Homebrew Tier 3, no new bottles); on current macOS it is rare. Before an update or install, Bodega
   checks every formula involved, warns before one would compile, and Cancel stops it.
-- **Untrusted taps.** brew refuses to load formulae from taps you have not trusted (`brew trust`).
+- **Untrusted taps.** brew refuses to load formulae and casks from taps you have not trusted (`brew trust`).
   Bodega labels them; actions on them show brew's error.
 - **brew update** runs at launch and on Refresh. Besides fetching new versions, brew rebuilds pkgconf
   from source after a macOS update and moves packages that were renamed or moved to another tap.

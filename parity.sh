@@ -4,9 +4,16 @@ set -u
 export HOMEBREW_NO_AUTO_UPDATE=1
 T="${TMPDIR:-/tmp}"
 UI="$1"
+brew info --json=v2 --installed 2>/dev/null > "$T/installed.json"
+casks_out="$(brew list --cask --versions 2>/dev/null)"
+casks_ok=$?
 # Full version field: several kegs can be installed at once (e.g. "librsvg 2.63.2 2.62.1").
 { brew list --formula --versions | sed 's/^\([^ ]*\) /formula	\1	/'
-  brew list --cask --versions | sed 's/^\([^ ]*\) /cask	\1	/'; } | sort > "$T/cli.tsv"
+  if [ "$casks_ok" -eq 0 ]; then
+    printf '%s\n' "$casks_out" | sed '/^$/d; s/^\([^ ]*\) /cask	\1	/'
+  else
+    python3 -c 'import json,sys;[print("\t".join(("cask",c["token"],str(c["installed"])))) for c in json.load(open(sys.argv[1]))["casks"] if c.get("installed")]' "$T/installed.json"
+  fi; } | sort > "$T/cli.tsv"
 cut -f1-3 "$UI" | sort > "$T/ui.tsv"
 brew outdated -q | sed 's#.*/##' | sort > "$T/cli-out"
 awk -F'\t' '$4!=""{print $2}' "$UI" | sort > "$T/ui-out"
@@ -27,10 +34,15 @@ brew list --pinned | sort > "$T/cli-pinned"
 awk -F'\t' '$6=="1"{print $2}' "$UI" | sort > "$T/ui-pinned"
 echo "pinned: cli=[$(tr '\n' ' ' < "$T/cli-pinned")] ui=[$(tr '\n' ' ' < "$T/ui-pinned")]"
 diff "$T/cli-pinned" "$T/ui-pinned" && echo "PINNED MATCH" || ok=1
-# Untrusted: brew info --installed silently skips formulae it refuses to load (independent of receipts).
+# Untrusted: brew info --installed skips untrusted formulae; untrusted casks fail per-cask brew info (independent of receipts).
 brew list --formula -1 | sort > "$T/all-f"
-brew info --json=v2 --installed 2>/dev/null | python3 -c 'import json,sys;[print(f["name"]) for f in json.load(sys.stdin)["formulae"]]' | sort > "$T/loadable"
-comm -23 "$T/all-f" "$T/loadable" > "$T/cli-untrusted"
+python3 -c 'import json,sys;[print(f["name"]) for f in json.load(open(sys.argv[1]))["formulae"]]' "$T/installed.json" | sort > "$T/loadable"
+{ comm -23 "$T/all-f" "$T/loadable"
+  if [ "$casks_ok" -ne 0 ]; then
+    python3 -c 'import json,sys;[print(c["token"]) for c in json.load(open(sys.argv[1]))["casks"]]' "$T/installed.json" | while read -r c; do
+      brew info --json=v2 --cask "$c" 2>&1 >/dev/null | grep -q "Refusing to load cask" && printf '%s\n' "$c"
+    done
+  fi; } | sort -u > "$T/cli-untrusted"
 awk -F'\t' '$7=="1"{print $2}' "$UI" | sort > "$T/ui-untrusted"
 echo "untrusted: cli=[$(tr '\n' ' ' < "$T/cli-untrusted")] ui=[$(tr '\n' ' ' < "$T/ui-untrusted")]"
 diff "$T/cli-untrusted" "$T/ui-untrusted" && echo "UNTRUSTED MATCH" || ok=1

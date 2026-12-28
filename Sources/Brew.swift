@@ -86,8 +86,9 @@ struct CleanupPreview {
 
 /// What `brew uninstall --dry-run` says an uninstall would do.
 struct UninstallPreview {
-    let package: Package
-    /// Formulae nothing else needs once it is gone: brew removes them too (unless HOMEBREW_NO_AUTOREMOVE is set).
+    let packages: [Package]
+    let command: [String]
+    /// Formulae nothing else needs once they are gone: brew removes them too (unless HOMEBREW_NO_AUTOREMOVE is set).
     var autoremove: [String] = []
     /// Why brew refuses, e.g. "It is required by graphviz and librsvg, which are currently installed."
     var refusal: String?
@@ -116,6 +117,14 @@ struct UpgradePreview {
     var isPlainSingleUpdate: Bool {
         upgrades.count == 1 && dependencyUpgrades.isEmpty && dependentUpgrades.isEmpty && newDependencies.isEmpty
             && deprecated.isEmpty && notes.isEmpty && sourceBuilds == []
+    }
+
+    var headline: String {
+        let verb = command.first == "install" ? "Install" : "Update"
+        guard !upgrades.isEmpty else { return "Nothing to \(verb.lowercased())" }
+        let targets = command.dropFirst().filter { !$0.hasPrefix("-") }
+        if targets.count == 1 { return "\(verb) \(targets[0])?" }
+        return "\(verb) \(upgrades.count) \(upgrades.count == 1 ? "package" : "packages")?"
     }
 }
 
@@ -494,16 +503,19 @@ enum Brew {
     /// `brew uninstall --dry-run`: stdout ends with the same list as `brew autoremove -n` (the files it would
     /// remove come first). A refusal comes on stderr: "Error: Refusing to uninstall <keg>\nbecause it is
     /// required by …, which are currently installed.\nYou can override this and force removal with: …".
-    static func parseUninstallDryRun(_ package: Package, out: String, err: String) -> UninstallPreview {
-        var p = UninstallPreview(package: package, autoremove: parseAutoremove(out))
+    /// Single-package refusals drop the leading path (the title already names it); multi-package refusals keep
+    /// the refused formula names so the user sees which package(s) in the selection blocked removal.
+    static func parseUninstallDryRun(_ packages: [Package], command: [String] = [], out: String, err: String) -> UninstallPreview {
+        let cmd = command.isEmpty ? Self.command("uninstall", packages) : command
+        var p = UninstallPreview(packages: packages, command: cmd, autoremove: parseAutoremove(out))
         guard let error = err.range(of: "Error: ") else { return p }
-        let text = err[error.upperBound...].components(separatedBy: "You can override")[0]
-            .split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        if let because = text.range(of: "because ") {
-            let reason = shortenNames(String(text[because.upperBound...]))
+        let text = shortenNames(err[error.upperBound...].components(separatedBy: "You can override")[0]
+            .split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces))
+        if packages.count == 1, let because = text.range(of: "because ") {
+            let reason = text[because.upperBound...]
             p.refusal = reason.prefix(1).uppercased() + reason.dropFirst()
         } else {
-            p.refusal = text
+            p.refusal = text.replacingOccurrences(of: #"/\S+/Cellar/([^/\s]+)/[^\s,]+"#, with: "$1", options: .regularExpression)
         }
         return p
     }
@@ -520,11 +532,15 @@ enum Brew {
                                         with: names.prefix(keep).joined(separator: ", ") + " and \(names.count - keep) more")
     }
 
-    /// `brew uninstall --dry-run` for one package; nil when brew could not be started.
-    static func uninstallDryRun(_ p: Package, onStart: @MainActor (Process) -> Void = { _ in }) async -> UninstallPreview? {
-        let command = p.kind == .cask ? ["uninstall", "--cask", p.name] : ["uninstall", p.name]
-        guard let r = try? await capture(command + ["--dry-run"], onStart: onStart) else { return nil }
-        return parseUninstallDryRun(p, out: String(decoding: r.out, as: UTF8.self), err: String(decoding: r.err, as: UTF8.self))
+    /// `brew uninstall --dry-run` for one or more packages; nil when brew could not be started.
+    static func uninstallDryRun(_ packages: [Package], command: [String]? = nil,
+                                onStart: @MainActor (Process) -> Void = { _ in }) async -> UninstallPreview? {
+        guard !packages.isEmpty else { return nil }
+        let cmd = command ?? Self.command("uninstall", packages)
+        guard let r = try? await capture(cmd + ["--dry-run"], onStart: onStart) else { return nil }
+        return parseUninstallDryRun(packages, command: cmd,
+                                    out: String(decoding: r.out, as: UTF8.self),
+                                    err: String(decoding: r.err, as: UTF8.self))
     }
 
     /// The list comes from `brew list --versions` (reads the Cellar/Caskroom), not `brew info --installed`,
@@ -538,7 +554,7 @@ enum Brew {
         async let prefixR = stdout(["--prefix"])
         async let autoremoveR = stdout(["autoremove", "-n"])
         let (f, c, outdated) = try await (formulae, casks, outJ)
-        guard f.status == 0, c.status == 0 else { throw BrewError(message: f.output + c.output) }
+        guard f.status == 0 else { throw BrewError(message: f.output) }
         let pinned = Set(parseNames(await pinnedR.output))
         let trust = (try? await trustJ) ?? [:]
         let prefixPath = (try? await prefixR).map { String(decoding: $0.1, as: UTF8.self) }?
@@ -550,7 +566,10 @@ enum Brew {
 
         let latest = parseOutdated(outdated)
         let optDir = prefix.appendingPathComponent("opt").path
-        var pkgs = parseList(f.output, .formula, latest: latest) + parseList(c.output, .cask, latest: latest)
+        let caskPkgs = c.status == 0
+            ? parseList(c.output, .cask, latest: latest)
+            : casksFromCaskroom(prefix.appendingPathComponent("Caskroom"), latest: latest)
+        var pkgs = parseList(f.output, .formula, latest: latest) + caskPkgs
         for i in pkgs.indices where pkgs[i].kind == .formula {
             let name = pkgs[i].name
             let link = try? FileManager.default.destinationOfSymbolicLink(atPath: "\(optDir)/\(name)")
@@ -565,6 +584,7 @@ enum Brew {
         for i in pkgs.indices where pkgs[i].kind == .cask {
             let dir = prefix.appendingPathComponent("Caskroom/\(pkgs[i].name)")
             let r = receipt(dir.appendingPathComponent(".metadata/INSTALL_RECEIPT.json"))
+            pkgs[i].untrusted = isUntrusted(tap: r?.tap, name: pkgs[i].name, kind: .cask, trust: trust)
             applyReceipt(r, dir: dir, to: &pkgs[i])
         }
         let autoremove = (try? await autoremoveR).map { parseAutoremove(String(decoding: $0.1, as: UTF8.self)) } ?? []
@@ -584,6 +604,40 @@ enum Brew {
             let p = pkgs[i]
             pkgs[i].notNeeded = !p.onRequest && !needs.contains(p.id) && (p.kind == .cask || removable.contains(p.name))
         }
+    }
+
+    /// Fallback when `brew list --cask --versions` exits non-zero on an untrusted cask: reads `<prefix>/Caskroom`
+    /// directly, keeping symlinks inside `Caskroom` and deduplicating renamed cask symlinks (`old -> new`).
+    static func casksFromCaskroom(_ caskroom: URL, latest: [String: String]) -> [Package] {
+        let fm = FileManager.default
+        let root = caskroom.resolvingSymlinksInPath().standardizedFileURL
+        let entries = (try? fm.contentsOfDirectory(at: caskroom, includingPropertiesForKeys: nil)) ?? []
+        func subdirs(_ dir: URL) -> [String] {
+            ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])) ?? [])
+                .filter {
+                    let n = $0.lastPathComponent
+                    let v = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    return !n.hasPrefix(".") && !n.hasPrefix("-") && v?.isDirectory == true && v?.isSymbolicLink != true
+                }
+                .map(\.lastPathComponent)
+                .sorted()
+        }
+        var seen: Set<String> = []
+        var out: [Package] = []
+        for entry in entries {
+            let raw = entry.lastPathComponent
+            guard !raw.hasPrefix("."), !raw.hasPrefix("-") else { continue }
+            let real = entry.resolvingSymlinksInPath().standardizedFileURL
+            let token = real.lastPathComponent
+            guard real.deletingLastPathComponent() == root, !token.hasPrefix("."), !token.hasPrefix("-"),
+                  (try? real.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  seen.insert(token).inserted else { continue }
+            let meta = subdirs(real.appendingPathComponent(".metadata"))
+            let versions = meta.isEmpty ? subdirs(real) : meta
+            guard !versions.isEmpty else { continue }
+            out.append(Package(name: token, versions: versions, kind: .cask, latest: latest["cask:\(token)"]))
+        }
+        return out.sorted { $0.name < $1.name }
     }
 
     private static func applyReceipt(_ r: Receipt?, dir: URL, to pkg: inout Package) {
@@ -689,11 +743,12 @@ enum Brew {
         return pkgs.filter { !n.contains($0.id) }
     }
 
-    /// Official taps are always trusted; others only when the tap or the formula is in `brew trust --json=v1`.
-    static func isUntrusted(tap: String?, name: String, trust: [String: Any]) -> Bool {
+    /// Official taps are always trusted; others only when the tap or the package is in `brew trust --json=v1`.
+    static func isUntrusted(tap: String?, name: String, kind: Package.Kind = .formula, trust: [String: Any]) -> Bool {
         guard let tap, !tap.hasPrefix("homebrew/") else { return false }
-        let taps = trust["taps"] as? [String] ?? [], formulae = trust["formulae"] as? [String] ?? []
-        return !taps.contains(tap) && !formulae.contains("\(tap)/\(name)")
+        let taps = trust["taps"] as? [String] ?? []
+        let items = trust[kind == .cask ? "casks" : "formulae"] as? [String] ?? []
+        return !taps.contains(tap) && !items.contains("\(tap)/\(name)")
     }
 
     /// `brew outdated --json=v2` → "kind:shortname" → newest version.
@@ -717,6 +772,45 @@ enum Brew {
             guard let name = parts.first else { return nil }
             return Package(name: name, versions: Array(parts.dropFirst()), kind: kind,
                            latest: latest["\(kind.rawValue):\(name)"])
+        }
+    }
+
+    static func packageID(_ rowID: String) -> Package.ID {
+        rowID.components(separatedBy: " › ").last ?? rowID
+    }
+
+    static func selectedPackages(_ rowIDs: Set<String>, in packages: [Package]) -> [Package] {
+        let wanted = Set(rowIDs.map(packageID))
+        return packages.filter { wanted.contains($0.id) }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
+    static func upgradablePackages(_ packages: [Package]) -> [Package] {
+        packages.filter { $0.latest != nil && !$0.pinned }
+    }
+
+    static func batchUpdateTitle(_ upgradable: [Package]) -> String {
+        upgradable.count == 1 ? "Update \(upgradable[0].name)" : "Update \(upgradable.count) Outdated…"
+    }
+
+    static func pinnableFormulae(_ packages: [Package]) -> [Package] {
+        packages.filter { $0.kind == .formula && !$0.pinned && !$0.untrusted }
+    }
+
+    static func unpinnableFormulae(_ packages: [Package]) -> [Package] {
+        packages.filter { $0.kind == .formula && $0.pinned && !$0.untrusted }
+    }
+
+    // shortcut: mixed third-party cask sharing a core formula's short name stays bare so untrusted taps are never auto-trusted, act on casks alone (--cask) if one collides.
+    static func command(_ verb: String, _ packages: [Package], coreFormulae: Set<String>? = nil) -> [String] {
+        guard !packages.isEmpty else { return [verb] }
+        if packages.allSatisfy({ $0.kind == .formula }) { return [verb, "--formula"] + packages.map(\.name) }
+        if packages.allSatisfy({ $0.kind == .cask }) { return [verb, "--cask"] + packages.map(\.name) }
+        return [verb] + packages.map { p in
+            if p.kind == .cask, p.tap == "homebrew/cask" { return "homebrew/cask/\(p.name)" }
+            if p.kind == .formula, p.tap == "homebrew/core", coreFormulae?.contains(p.name) ?? true {
+                return "homebrew/core/\(p.name)"
+            }
+            return p.name
         }
     }
 }
